@@ -1,13 +1,13 @@
 {
   "name": "vs-md-tool",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "tauri": "tauri",
+    "tauri": "node scripts/tauri-clean.mjs",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "icon": "node scripts/gen-icon.mjs && tauri icon source-icon.png"
   },
