@@ -2,13 +2,22 @@
 
 > Lightweight Markdown reader / editor · Windows · macOS · Tauri 2 + Svelte 5 · [MIT License](./LICENSE)
 
-[简体中文](README_CN.md) | **English**
+[简体中文](README_CN.md) | **English** · [🤖 AI Assistant Guide](docs/AI_GUIDE.md) · [⬇️ Gitee Releases](https://gitee.com/coolender/vs_md_tool/releases) · [⬇️ GitHub Releases](https://github.com/coolender/vs_md_tool/releases)
 
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey)
 ![tauri](https://img.shields.io/badge/Tauri-2-orange)
 
-VsMReader is a **only a few MB, installation-free, portable** Markdown tool for both **reading** and **editing**, with built-in syntax highlighting, math formulas, flowcharts, local image support, and a full set of anti-loss mechanisms.
+VsMReader is a **few-MB, installation-free, portable** Markdown reader & editor for **reading** and **writing**, featuring syntax highlighting, math formulas, flowcharts, bi-directional links, anti-loss protections, and an **optional, silent-by-default AI reading & writing copilot**.
+
+## ✨ Key Features
+
+- **🪶 Ultra-Light & Portable**: ~7.7 MB single portable `.exe` on Windows — no install, no registry bloat. Drop an empty `portable.txt` beside it to store all data in `data/` on a USB stick.
+- **👀 Smooth Reading + Instant Editing**: Switch seamlessly between **Split / Read / Edit** modes with Shiki highlighting, KaTeX math, click-to-zoom Mermaid diagrams, reading progress bar, and back-to-top button.
+- **🔗 Local Knowledge Base Ready**: Outline tree with scroll sync, folder full-text & code search (`Ctrl+Shift+F`), `[[WikiLinks]]`, Backlinks panel, per-tab navigation history (`Alt+←`/`Alt+→`), and local `#heading` jumps.
+- **🛡 Built-in Anti-Loss Safety**: Per-tab undo stacks, crash-recovery drafts for untitled tabs, throttled background auto-save with error indicator, atomic file writes, and external file-change alerts.
+- **📤 Write Once, Export Anywhere**: Export to standalone **HTML**, **PDF print**, **Word (`.docx`)**, or **WeChat MP rich text**, plus `==highlight==` syntax support.
+- **🤖 Optional AI Copilot & Code Check (Silent by Default)**: Zero network traffic until enabled; supports **live CC Switch sync**, multi-folder code + doc Q&A, **click-to-peek source viewer**, floating AI dialog, Feynman quizzes, and non-intrusive sidecar notes — see the [Full AI Assistant Guide](docs/AI_GUIDE.md).
 
 ## 👇 Download
 
@@ -17,9 +26,9 @@ Download the build for your platform from the Releases page — ready to run, no
 | File | Platform | Description |
 |------|----------|-------------|
 | `vsmreader.exe` | Windows | 🟢 Portable single file, double-click to run, no install |
-| `VsMReader_0.1.0_x64-setup.exe` | Windows | NSIS installer |
-| `VsMReader_0.1.0_aarch64.dmg` | macOS · Apple Silicon (M1/M2/M3) | Drag into Applications to install |
-| `VsMReader_0.1.0_x64.dmg` | macOS · Intel | Drag into Applications to install |
+| `VsMReader_0.2.0_x64-setup.exe` | Windows | NSIS installer |
+| `VsMReader_0.2.0_aarch64.dmg` | macOS · Apple Silicon (M1/M2/M3) | Drag into Applications to install |
+| `VsMReader_0.2.0_x64.dmg` | macOS · Intel | Drag into Applications to install |
 
 > 💡 Windows: prefer the portable `vsmreader.exe` — no install, can be carried on a USB stick (see USB-stick mode below).
 > 💡 macOS: pick by chip — M-series → `aarch64`, Intel → `x64` (About This Mac → Chip / Processor).
@@ -77,7 +86,7 @@ Take the `vsmreader.exe` single file, drop it anywhere, **double-click to run** 
 
 #### Option B: Installer
 
-Run `VsMReader_0.1.0_x64-setup.exe`, follow the wizard (no admin rights needed), creates a Start Menu shortcut.
+Run `VsMReader_0.2.0_x64-setup.exe`, follow the wizard (no admin rights needed), creates a Start Menu shortcut.
 
 #### Make .md open with VsMReader by default (optional, Windows only)
 
@@ -364,13 +373,28 @@ When clicking a link in the **read/preview area**:
 
 ### 12. Optional AI Copilot & CC Switch Integration (Silent by Default)
 
-Disabled by default (`enabled: false`, zero network requests, zero AI UI loaded). Enable in **Settings → AI Assistant**:
+Completely disabled by default (zero network requests, zero AI UI loaded). Enable it anytime in **`⚙ Settings → AI Assistant`**.  
+👉 **[Read the Full AI Assistant User Guide](docs/AI_GUIDE.md)**
 
-- **Multi-protocol + Native CC Switch**: supports OpenAI Chat (`/v1/chat/completions`), Anthropic Messages (`/v1/messages`), and OpenAI Responses (`/v1/responses`), with one-click CC Switch detection & Live Follow (syncs Claude Code / Codex provider switches automatically) and automatic loopback proxy bypass (`no_proxy` for `127.0.0.1` / `localhost`).
-- **AI Drawer / Floating Dialog** (`Ctrl+J`): toggle seamlessly between **right-docked drawer (`📌`) and movable floating dialog (`🪟`)** (gives the editor/reader 100% width with title-bar dragging, maximize/restore `⤢`, 4-edge/corner resizing, and viewport-clamped position persistence); supports **composable multi-directory Q&A** combining your document scope (Current Doc with query-aware BM25 section recall / Open Tabs / Same Folder) with any number of **`📂 + 关联目录`** linked codebases or doc folders (auto-retrieving both matching source files and Markdown docs across all enabled dirs, with one-click recent-dir reuse, click-to-pause/resume directory chips, `@file` code/doc attachment chips, and **📎 clickable source attribution** on replies); features a **dockable/floating movable AI composer (`bottom` / `top` / `🎈 float`)**, `↑`/`↓` prompt history recall, collapsible AI toolbar (`▴`), resizable panel (`⤢` wide toggle) and input box, plus TL;DR summaries, clickable Mermaid mindmaps, 3-color X-Ray highlights, folder guide + broken link audit, persona lenses, Feynman quizzes, non-intrusive sidecar notes, per-document auto-persistence, and one-click `.md` export.
-- **Click-to-Peek Source Code Viewer**: click code links, inline code file references (`src/app.py`, `service.ts:42`, `#L18`), or `📎` code tags in either Reading view or AI replies to open a draggable, resizable glassmorphic Shiki-highlighted code viewer with line numbers, line-range focus glow, in-file search, copy, and one-click **Ask AI** (lazy-loaded on demand, reusing built-in Shiki for zero dependency overhead), alongside a GPU-composited reading progress bar and smooth back-to-top button (`↑`).
-- **External Coding Tool Handoff** (`🚀 编程工具` / Selection `🚀 深挖`): lazily detects Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, VS Code, and system terminal, lets you choose the primary working folder while passing all other enabled linked folders (`--add-dir` for Claude Code, multi-folder args for Cursor/VS Code, listed in the clipboard/UTF-8 prompt), defaults to **Read-Only Analysis Mode** (`--permission-mode plan` / `--sandbox read-only` + prompt guardrail), and automatically skips `.env`, secret/credential configs, and private keys during repo scanning.
-- **Editor AI Tools**: selection popover with red/green inline Diff preview (supports Auto / `Alt`-held / Off modes, plus in-popover per-doc or session mute and auto-dismiss on `Esc`/copy/scroll), `/ai <instruction>` slash rewrite, `Ctrl+Shift+A` inline prompt, `Ctrl+Shift+V` smart paste (vision OCR / text cleanup), `Alt+\` ghost completion, Mermaid syntax auto-fix/AI edit, and customizable AI shortcuts.
+#### Quick Start in 3 Steps
+
+1. Open **`⚙ Settings`** (top-right) and check **Enable AI Assistant**.
+2. **Connect a model** (pick one):
+   - **CC Switch / Claude Code / Codex users**: click **`🔄 Detect & Sync Local CC Switch`** → pick **`⚡ 实时跟随 (Live Follow)`** so provider/proxy switches take effect automatically with no restart.
+   - **Direct API Key or Local Ollama**: choose a preset (DeepSeek / OpenAI / Anthropic / Ollama) and enter your key & model name.
+3. Click **`🔌 Test Connection`** → press **`Ctrl+J`** (or click **`✨ AI Assistant`**) to start.
+
+#### Feature Highlights
+
+| Area | What you can do |
+|---|---|
+| **🪟 Floating Dialog Mode** | Click `🪟` in the panel header to detach AI into a movable, 4-edge resizable floating window (giving the reader 100% width); click `📌 停靠` to snap back anytime |
+| **📂 Multi-Folder Q&A** | Combine Current Doc / Open Tabs / Same Folder with multiple **`📂 + 关联目录`** codebases or doc folders, attach specific **`@file`** items, pause/resume chips, and reuse recent dirs |
+| **👀 Click-to-Peek Source** | Click inline paths (`src/app.py`, `service.ts:42`) or **`📎`** source tags in replies to open a highlighted line-numbered Code Peek modal with search & **Ask AI** |
+| **📝 8 Reading Tools** | **TL;DR Summary**, clickable **Mermaid Mindmap**, **3-Color X-Ray** (`✨` solidify `==highlights==`), **Code Consistency Check**, **Folder Guide + Broken-Link Audit**, **Persona Lenses**, **Feynman Quiz**, and **Sidecar Notes** |
+| **✍ Inline Writing** | Selection popover (with red/green Diff, **Hold `Alt` mode**, & **`🔕` mute**), `/ai <cmd>` slash rewrite, `Ctrl+Shift+A`, `Ctrl+Shift+V` smart paste/OCR, and `Alt+\` ghost completion |
+| **🚀 Coding Tool Handoff** | Launch **Claude Code / Codex / Gemini CLI / OpenCode / Cursor / VS Code** with multi-folder context (`--add-dir`), default **🔒 Read-Only Analysis Mode**, and automatic `.env`/secret skipping |
+| **💾 Save & Cache Control** | Auto-persists per document; export any reply as a new tab or `.md`, insert at top/bottom, and inspect or clean stale caches (`🧹`) in Settings |
 
 ---
 
@@ -440,6 +464,18 @@ A: Auto-save is throttled (once per interval), not on every keystroke; default 5
 **Q: Laggy on large files?**
 A: Very large files (>100KB) render slowly in real time — switch to "Edit" mode to focus on writing, then switch back to Split preview.
 
+**Q: Does VsMReader make network requests if I don't use AI?**
+A: No. The AI Assistant is off by default — zero network calls and zero AI UI are loaded unless you enable it in Settings.
+
+**Q: How do I switch the AI panel into a floating window or dock it back?**
+A: Click **`🪟`** near the top-right corner of the AI panel to float it (freeing 100% editor/reader width). Click **`📌 停靠`** on the floating title bar anytime to dock it back to the right sidebar.
+
+**Q: How do I stop the selection AI popover from appearing when I just want to copy text?**
+A: Click **`🔕`** on the popover (or **`🪄 划词`** at the top of the AI panel) and switch to **Hold `Alt` to Popover**, or mute for the current doc / session, or turn it off completely.
+
+**Q: Do AI chats or annotations alter my original .md file?**
+A: Never unless you ask. Chat history, quizzes, and sidecar annotations live in VsMReader's separate cache; your file only changes when you click Insert, Solidify Highlight, or Accept Diff. See the [Full AI Assistant Guide](docs/AI_GUIDE.md) for details.
+
 ---
 
 ### 15. Tech stack
@@ -455,8 +491,8 @@ A: Very large files (>100KB) render slowly in real time — switch to "Edit" mod
 This project ships prebuilt binaries via Releases:
 
 1. Run `pnpm tauri build` on the target platform:
-   - On Windows: produces `src-tauri/target/release/vsmreader.exe` (portable) and `bundle/nsis/VsMReader_0.1.0_x64-setup.exe` (installer).
-   - On macOS: produces `bundle/dmg/VsMReader_0.1.0_x64.dmg`.
+   - On Windows: produces `src-tauri/target/release/vsmreader.exe` (portable) and `bundle/nsis/VsMReader_0.2.0_x64-setup.exe` (installer).
+   - On macOS: produces `bundle/dmg/VsMReader_0.2.0_x64.dmg` / `VsMReader_0.2.0_aarch64.dmg`.
 2. **Create a Release** in the repo, fill in the version and changelog, upload the above artifacts as attachments.
 3. Users download the file for their platform from the Releases page — no compilation needed.
 
