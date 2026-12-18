@@ -8,7 +8,9 @@ import type {
   AiScopeMode,
   AiShortcuts,
   ChatMessage,
+  ComposerDockMode,
   DiffProposal,
+  FloatingRect,
   LinkedDirEntry,
   SelectionPopoverMode,
   XRayItem,
@@ -48,6 +50,8 @@ const DEFAULTS: AiConfig = {
   persistHistory: true,
   panelWidth: 360,
   inputHeight: 76,
+  composerDock: "bottom",
+  aiToolsCollapsed: false,
   customPrompts: [
     {
       id: "cp-summary-bullets",
@@ -113,6 +117,18 @@ function mergeConfig(raw: Partial<AiConfig> | null | undefined): AiConfig {
       raw?.defaultScopeMode === "tabs" || raw?.defaultScopeMode === "folder"
         ? raw.defaultScopeMode
         : ("single" satisfies AiScopeMode),
+    composerDock:
+      raw?.composerDock === "top" || raw?.composerDock === "float"
+        ? raw.composerDock
+        : ("bottom" satisfies ComposerDockMode),
+    composerFloatPos:
+      raw?.composerFloatPos &&
+      typeof raw.composerFloatPos.x === "number" &&
+      typeof raw.composerFloatPos.y === "number" &&
+      typeof raw.composerFloatPos.width === "number"
+        ? (raw.composerFloatPos as FloatingRect)
+        : undefined,
+    aiToolsCollapsed: Boolean(raw?.aiToolsCollapsed),
     codingToolReadOnly: raw?.codingToolReadOnly ?? true,
   };
 }

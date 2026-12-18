@@ -26,6 +26,7 @@
     launchCodingTool,
     buildCodingHandoffPrompt,
   } from "./tools.ts";
+  import { openCodePeek, parseCodeReference } from "./codePeek.ts";
   import {
     loadDocAiSession,
     saveDocAiSession,
@@ -76,6 +77,7 @@
     AiResponseMeta,
     AiScopeMode,
     ChatMessage,
+    ComposerDockMode,
     DetectedCcTarget,
     ExternalToolInfo,
     MindmapNodeLink,
@@ -95,8 +97,21 @@
 
   let inputHeight = $aiConfig.inputHeight ?? 76;
   let resizingInput = false;
-  $: if (!resizingInput) {
+  let composerDock: ComposerDockMode = $aiConfig.composerDock ?? "bottom";
+  let aiToolsCollapsed = Boolean($aiConfig.aiToolsCollapsed);
+  let floatX = $aiConfig.composerFloatPos?.x ?? 24;
+  let floatY = $aiConfig.composerFloatPos?.y ?? 240;
+  let floatW = $aiConfig.composerFloatPos?.width ?? 360;
+  let draggingFloat = false;
+  let resizingFloat = false;
+  let histIndex = -1;
+  let histDraft = "";
+
+  $: if (!resizingInput && !resizingFloat) {
     inputHeight = Math.max(48, Math.min(360, $aiConfig.inputHeight ?? 76));
+  }
+  $: if (!draggingFloat && !resizingFloat && $aiConfig.composerDock) {
+    composerDock = $aiConfig.composerDock;
   }
 
   interface PickerFileItem {
@@ -282,6 +297,17 @@
     lastTabId = $activeId;
     lastDocPath = $doc.path;
     lastSessionKey = `${$activeId}|${$doc.path ?? ""}`;
+    if (typeof window !== "undefined") {
+      if (!$aiConfig.composerFloatPos) {
+        floatW = Math.min(420, Math.max(300, window.innerWidth - 60));
+        floatX = Math.max(16, window.innerWidth - floatW - 28);
+        floatY = Math.max(80, window.innerHeight - 210);
+      } else {
+        floatW = Math.max(260, Math.min(720, $aiConfig.composerFloatPos.width));
+        floatX = Math.max(8, Math.min(window.innerWidth - 180, $aiConfig.composerFloatPos.x));
+        floatY = Math.max(8, Math.min(window.innerHeight - 100, $aiConfig.composerFloatPos.y));
+      }
+    }
     void restoreSession($activeId, $doc.path);
   });
 
@@ -289,6 +315,8 @@
     persistSession(lastTabId, lastDocPath);
     if (activeCancel) void activeCancel();
     if (toolToastTimer) clearTimeout(toolToastTimer);
+    document.body.style.userSelect = "";
+    document.body.style.cursor = "";
   });
 
   function docDir(path: string | null): string | null {
@@ -297,7 +325,7 @@
     return i > 0 ? path.slice(0, i) : null;
   }
 
-  /** Svelte action：使用软件自带 renderTo 渲染 AI 回复（含 Shiki/KaTeX/Mermaid），并处理图谱点击联动 */
+  /** Svelte action：使用软件自带 renderTo 渲染 AI 回复（含 Shiki/KaTeX/Mermaid），并处理图谱与源码点击联动 */
   function renderAiMarkdown(
     node: HTMLElement,
     params: { content: string; links?: MindmapNodeLink[] },
@@ -305,6 +333,18 @@
     let cur = params;
     const render = async () => {
       await renderTo(cur.content, node, docDir($doc.path));
+      if (isTauri) {
+        node.querySelectorAll("code").forEach((el) => {
+          if (el.closest("pre") || el.closest("a")) return;
+          const txt = el.textContent?.trim() ?? "";
+          if (parseCodeReference(txt)) {
+            el.classList.add("code-ref-inline");
+            if (!el.getAttribute("title")) {
+              el.setAttribute("title", "点击速览源码");
+            }
+          }
+        });
+      }
     };
     void render();
 
@@ -330,12 +370,24 @@
         if (!href) return;
         if (href.startsWith("#")) {
           onJumpHeading(decodeURIComponent(href.slice(1)));
+        } else if (isTauri && parseCodeReference(href)) {
+          void openCodePeek(href, $doc.path, linkedRepos, false);
         } else if (!/^(https?:|mailto:|tel:|ftp:)/i.test(href)) {
           onOpenLocalLink(href);
         } else {
           window.open(href, "_blank", "noopener,noreferrer");
         }
         return;
+      }
+
+      const codeEl = target.closest("code");
+      if (codeEl && !codeEl.closest("pre") && !codeEl.closest("a")) {
+        const selText = window.getSelection()?.toString().trim() ?? "";
+        const rawCode = codeEl.textContent?.trim() ?? "";
+        if (!selText && isTauri && parseCodeReference(rawCode)) {
+          void openCodePeek(rawCode, $doc.path, linkedRepos, true);
+          return;
+        }
       }
 
       // 全景脑图点击节点联动原文跳转
@@ -1074,8 +1126,9 @@
     document.body.style.cursor = "row-resize";
     const startY = e.clientY;
     const startH = inputHeight;
+    const dir = composerDock === "top" ? 1 : -1;
     const onMove = (ev: PointerEvent) => {
-      inputHeight = Math.max(48, Math.min(360, Math.round(startH - (ev.clientY - startY))));
+      inputHeight = Math.max(48, Math.min(360, Math.round(startH + dir * (ev.clientY - startY))));
     };
     const finish = () => {
       if (!resizingInput) return;
@@ -1095,6 +1148,116 @@
   function resetInputHeight() {
     inputHeight = 76;
     updateAiConfig({ inputHeight: 76 });
+  }
+
+  function setComposerDock(modeVal: ComposerDockMode) {
+    composerDock = modeVal;
+    if (modeVal === "float" && typeof window !== "undefined") {
+      if (!$aiConfig.composerFloatPos) {
+        floatW = Math.min(420, Math.max(300, window.innerWidth - 60));
+        floatX = Math.max(16, window.innerWidth - floatW - 28);
+        floatY = Math.max(80, window.innerHeight - inputHeight - 130);
+      } else {
+        floatX = Math.max(8, Math.min(window.innerWidth - 180, floatX));
+        floatY = Math.max(8, Math.min(window.innerHeight - 100, floatY));
+      }
+    }
+    updateAiConfig({
+      composerDock: modeVal,
+      ...(modeVal === "float" ? { composerFloatPos: { x: floatX, y: floatY, width: floatW } } : {}),
+    });
+  }
+
+  function startFloatDrag(e: PointerEvent) {
+    if (e.button !== 0) return;
+    const el = e.target as HTMLElement | null;
+    if (el?.closest("button")) return;
+    e.preventDefault();
+    draggingFloat = true;
+    document.body.style.userSelect = "none";
+    const offX = e.clientX - floatX;
+    const offY = e.clientY - floatY;
+    const onMove = (ev: PointerEvent) => {
+      floatX = Math.max(8, Math.min(window.innerWidth - Math.min(floatW, 200), ev.clientX - offX));
+      floatY = Math.max(8, Math.min(window.innerHeight - 80, ev.clientY - offY));
+    };
+    const finish = () => {
+      if (!draggingFloat) return;
+      draggingFloat = false;
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      updateAiConfig({ composerFloatPos: { x: floatX, y: floatY, width: floatW } });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  }
+
+  function startFloatResize(e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    resizingFloat = true;
+    document.body.style.userSelect = "none";
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const sw = floatW;
+    const sh = inputHeight;
+    const onMove = (ev: PointerEvent) => {
+      floatW = Math.max(260, Math.min(window.innerWidth - floatX - 10, Math.round(sw + (ev.clientX - sx))));
+      inputHeight = Math.max(48, Math.min(360, Math.round(sh + (ev.clientY - sy))));
+    };
+    const finish = () => {
+      if (!resizingFloat) return;
+      resizingFloat = false;
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      updateAiConfig({ inputHeight, composerFloatPos: { x: floatX, y: floatY, width: floatW } });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  }
+
+  function toggleToolsCollapsed() {
+    aiToolsCollapsed = !aiToolsCollapsed;
+    updateAiConfig({ aiToolsCollapsed });
+  }
+
+  function submitChatInput() {
+    const q = inputText.trim();
+    if (!q || streaming) return;
+    inputText = "";
+    histIndex = -1;
+    histDraft = "";
+    void sendChat(q, q);
+  }
+
+  function handleComposerKeydown(e: KeyboardEvent) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submitChatInput();
+      return;
+    }
+    const userHist = messages.filter((m) => m.role === "user").map((m) => m.content);
+    if (userHist.length === 0) return;
+    if (e.key === "ArrowUp" && (!inputText || histIndex >= 0)) {
+      const ta = e.currentTarget as HTMLTextAreaElement;
+      if (ta.selectionStart === 0 || !inputText || histIndex >= 0) {
+        e.preventDefault();
+        if (histIndex < 0) histDraft = inputText;
+        histIndex = Math.min(userHist.length - 1, histIndex + 1);
+        inputText = userHist[userHist.length - 1 - histIndex];
+      }
+    } else if (e.key === "ArrowDown" && histIndex >= 0) {
+      e.preventDefault();
+      histIndex--;
+      inputText = histIndex < 0 ? histDraft : userHist[userHist.length - 1 - histIndex];
+    }
   }
 
   function jumpToQuote(quote: string) {
@@ -1281,9 +1444,145 @@
     <button type="button" class="atab" class:active={panelTab === "notes"} on:click={() => (panelTab = "notes")}>
       👻 批注 ({$currentAnnotations.length})
     </button>
+    {#if panelTab === "chat"}
+      <button
+        type="button"
+        class="tab-collapse-btn"
+        on:click={toggleToolsCollapsed}
+        title={aiToolsCollapsed ? "展开上下文与工具栏" : "收起工具栏，专注阅读回复"}
+      >{aiToolsCollapsed ? "▾ 工具" : "▴ 收起"}</button>
+    {/if}
   </div>
 
   {#if panelTab === "chat"}
+    {#snippet chatComposer(isFloating: boolean)}
+      {#if isFloating}
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <div class="float-drag-bar" on:pointerdown={startFloatDrag}>
+          <span class="fdb-title">⠿ 悬浮提问窗（可拖动 / 右下角缩放）</span>
+          <div class="dock-btns">
+            <button type="button" class="dock-btn" on:click={() => setComposerDock("top")} title="停靠到上方">⬆</button>
+            <button type="button" class="dock-btn" on:click={() => setComposerDock("bottom")} title="停靠到底部">⬇</button>
+          </div>
+        </div>
+      {/if}
+
+      {#if extraFilePaths.length > 0}
+        <div class="attached-bar">
+          <span class="ab-label">已附加：</span>
+          {#each extraFilePaths as fp}
+            {@const isCode = CODE_ATTACHMENT_RE.test(fp)}
+            <span class="ab-chip" title={fp}>
+              {#if isCode && isTauri}
+                <button
+                  type="button"
+                  class="ab-name clickable"
+                  on:click={() => void openCodePeek(fp, $doc.path, linkedRepos, false)}
+                  title="点击速览源码"
+                >📄 {basename(fp)}</button>
+              {:else}
+                <span class="ab-name">{isCode ? "📄" : "📝"} {basename(fp)}</span>
+              {/if}
+              <button
+                type="button"
+                class="ab-del"
+                on:click={() => toggleExtraFile(fp)}
+                title="移除此附加文件"
+              >×</button>
+            </span>
+          {/each}
+          <button type="button" class="ab-clear" on:click={() => (extraFilePaths = [])}>清空</button>
+        </div>
+      {/if}
+
+      {#if composerDock === "bottom"}
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <div
+          class="input-resizer"
+          class:dragging={resizingInput}
+          title="上下拖动调整输入框高度（双击恢复默认）"
+          on:pointerdown={startInputResize}
+          on:dblclick={resetInputHeight}
+        ></div>
+      {/if}
+
+      <div class="input-area">
+        <textarea
+          class="chat-input"
+          style="height: {inputHeight}px"
+          bind:value={inputText}
+          placeholder="针对文档提问（Enter 发送，Shift+Enter 换行，↑ 回溯历史）..."
+          on:keydown={handleComposerKeydown}
+        ></textarea>
+        <div class="send-col">
+          {#if !isFloating}
+            <div class="dock-btns">
+              <button
+                type="button"
+                class="dock-btn"
+                class:active={composerDock === "top"}
+                on:click={() => setComposerDock("top")}
+                title="停靠提问窗到上方"
+              >⬆</button>
+              <button
+                type="button"
+                class="dock-btn"
+                class:active={composerDock === "bottom"}
+                on:click={() => setComposerDock("bottom")}
+                title="停靠提问窗到底部"
+              >⬇</button>
+              <button
+                type="button"
+                class="dock-btn"
+                on:click={() => setComposerDock("float")}
+                title="脱离面板自由悬浮（可拖动与缩放）"
+              >🎈</button>
+            </div>
+          {/if}
+          {#if streaming}
+            <button type="button" class="send-btn stop" on:click={() => activeCancel?.()}>⏹ 停止</button>
+          {:else}
+            <button
+              type="button"
+              class="send-btn"
+              disabled={!inputText.trim()}
+              on:click={submitChatInput}
+            >发送</button>
+          {/if}
+        </div>
+      </div>
+
+      {#if composerDock === "top"}
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <div
+          class="input-resizer top-mode"
+          class:dragging={resizingInput}
+          title="上下拖动调整输入框高度（双击恢复默认）"
+          on:pointerdown={startInputResize}
+          on:dblclick={resetInputHeight}
+        ></div>
+      {/if}
+
+      {#if isFloating}
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <div
+          class="float-resize-grip"
+          title="拖动调整悬浮窗宽高"
+          on:pointerdown={startFloatResize}
+        ></div>
+      {/if}
+    {/snippet}
+
+    {#if aiToolsCollapsed}
+      <button type="button" class="tools-summary" on:click={toggleToolsCollapsed}>
+        <span>
+          📚 {scopeMode === "single" ? "当前文档" : scopeMode === "tabs" ? "已开标签" : "同目录多文档"}
+          {linkedRepos.length > 0 ? ` + ${linkedRepos.length} 关联目录` : ""}
+          {extraFilePaths.length > 0 ? ` + @${extraFilePaths.length}` : ""}
+        </span>
+        <span class="ts-expand">展开工具 ▾</span>
+      </button>
+    {:else}
     <div class="scope-bar">
       <select
         class="scope-sel"
@@ -1566,6 +1865,11 @@
     {#if toolToast}
       <div class="tool-toast">{toolToast}</div>
     {/if}
+    {/if}
+
+    {#if composerDock === "top"}
+      {@render chatComposer(false)}
+    {/if}
 
     <div class="msg-list" bind:this={msgListEl}>
       {#if messages.length === 0}
@@ -1612,7 +1916,16 @@
                 <div class="msg-sources">
                   <span class="ms-label">📎 参考：</span>
                   {#each visibleSources as src}
-                    <span class="ms-tag" title={src}>{src}</span>
+                    {#if isTauri && parseCodeReference(src)}
+                      <button
+                        type="button"
+                        class="ms-tag clickable"
+                        title={`点击速览源码：${src}`}
+                        on:click={() => void openCodePeek(src, $doc.path, linkedRepos, false)}
+                      >{src}</button>
+                    {:else}
+                      <span class="ms-tag" title={src}>{src}</span>
+                    {/if}
                   {/each}
                   {#if msg.sources.length > 4}
                     <button
@@ -1676,67 +1989,16 @@
       {/each}
     </div>
 
-    {#if extraFilePaths.length > 0}
-      <div class="attached-bar">
-        <span class="ab-label">已附加：</span>
-        {#each extraFilePaths as fp}
-          <span class="ab-chip" title={fp}>
-            <span class="ab-name">{CODE_ATTACHMENT_RE.test(fp) ? "📄" : "📝"} {basename(fp)}</span>
-            <button
-              type="button"
-              class="ab-del"
-              on:click={() => toggleExtraFile(fp)}
-              title="移除此附加文件"
-            >×</button>
-          </span>
-        {/each}
-        <button type="button" class="ab-clear" on:click={() => (extraFilePaths = [])}>清空</button>
+    {#if composerDock === "bottom"}
+      {@render chatComposer(false)}
+    {:else if composerDock === "float"}
+      <div
+        class="composer-float"
+        style="left: {floatX}px; top: {floatY}px; width: {floatW}px;"
+      >
+        {@render chatComposer(true)}
       </div>
     {/if}
-
-    <!-- svelte-ignore a11y-no-static-element-interactions -->
-    <div
-      class="input-resizer"
-      class:dragging={resizingInput}
-      title="上下拖动调整输入框高度（双击恢复默认）"
-      on:pointerdown={startInputResize}
-      on:dblclick={resetInputHeight}
-    ></div>
-
-    <div class="input-area">
-      <textarea
-        class="chat-input"
-        style="height: {inputHeight}px"
-        bind:value={inputText}
-        placeholder="针对文档提问（Enter 发送，Shift+Enter 换行）..."
-        on:keydown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            const q = inputText.trim();
-            if (q && !streaming) {
-              inputText = "";
-              void sendChat(q, q);
-            }
-          }
-        }}
-      ></textarea>
-      {#if streaming}
-        <button type="button" class="send-btn stop" on:click={() => activeCancel?.()}>⏹ 停止</button>
-      {:else}
-        <button
-          type="button"
-          class="send-btn"
-          disabled={!inputText.trim()}
-          on:click={() => {
-            const q = inputText.trim();
-            if (q) {
-              inputText = "";
-              void sendChat(q, q);
-            }
-          }}
-        >发送</button>
-      {/if}
-    </div>
   {:else if panelTab === "quiz"}
     <div class="quiz-pane">
       <div class="quiz-head">
@@ -2725,5 +2987,143 @@
     border: 1px solid rgba(26, 127, 55, 0.35);
     color: var(--fg);
     font-size: 11.5px;
+  }
+  .tab-collapse-btn {
+    padding: 0 8px;
+    font-size: 11px;
+    color: var(--fg-muted);
+    border-left: 1px solid var(--border-soft);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .tab-collapse-btn:hover {
+    color: var(--accent);
+    background: var(--bg-soft);
+  }
+  .tools-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 4px 0.6rem;
+    background: var(--bg-soft);
+    border-bottom: 1px solid var(--border-soft);
+    font-size: 11.5px;
+    color: var(--fg-soft);
+    cursor: pointer;
+    text-align: left;
+  }
+  .tools-summary:hover {
+    color: var(--accent);
+  }
+  .ts-expand {
+    color: var(--accent);
+    font-size: 11px;
+  }
+  .send-col {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .dock-btns {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .dock-btn {
+    width: 20px;
+    height: 18px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    color: var(--fg-muted);
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .dock-btn:hover {
+    background: var(--bg-soft);
+    border-color: var(--border-soft);
+    color: var(--fg);
+  }
+  .dock-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  .input-resizer.top-mode {
+    border-top: none;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .composer-float {
+    position: fixed;
+    z-index: 210;
+    display: flex;
+    flex-direction: column;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
+    backdrop-filter: blur(14px);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.24);
+    overflow: visible;
+  }
+  .float-drag-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+    border-top-left-radius: 10px;
+    border-top-right-radius: 10px;
+    cursor: move;
+    user-select: none;
+  }
+  .fdb-title {
+    font-size: 11px;
+    color: var(--fg-muted);
+  }
+  .float-resize-grip {
+    position: absolute;
+    right: 2px;
+    bottom: 2px;
+    width: 12px;
+    height: 12px;
+    cursor: nwse-resize;
+    border-right: 2px solid var(--border);
+    border-bottom: 2px solid var(--border);
+    border-bottom-right-radius: 3px;
+    opacity: 0.7;
+  }
+  .float-resize-grip:hover {
+    border-color: var(--accent);
+    opacity: 1;
+  }
+  .ai-panel :global(code.code-ref-inline) {
+    cursor: pointer;
+    border-bottom: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+    transition: background 0.14s, color 0.14s;
+  }
+  .ai-panel :global(code.code-ref-inline:hover) {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .ms-tag.clickable {
+    cursor: pointer;
+  }
+  .ms-tag.clickable:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .ab-name.clickable {
+    cursor: pointer;
+    color: var(--fg);
+  }
+  .ab-name.clickable:hover {
+    color: var(--accent);
+    text-decoration: underline;
   }
 </style>

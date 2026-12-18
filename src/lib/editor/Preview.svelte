@@ -12,7 +12,8 @@
   import { tr } from "../i18n/index.ts";
   import Lightbox, { type LightboxItem } from "../components/Lightbox.svelte";
   import PreviewFind from "./PreviewFind.svelte";
-  import { aiConfig, aiPanelOpen, activeXRay, getActiveProfile } from "../ai/store.ts";
+  import { aiConfig, aiPanelOpen, activeXRay, getActiveProfile, getLinkedReposForDoc } from "../ai/store.ts";
+  import { openCodePeek, parseCodeReference } from "../ai/codePeek.ts";
   import { completeAiChat, stripCodeFence } from "../ai/client.ts";
   import { buildMermaidFixPrompt, buildMermaidEditPrompt } from "../ai/presets.ts";
   import {
@@ -44,6 +45,34 @@
 
   let findOpen = false;
   let findRef: PreviewFind;
+  let readProgress = 0;
+  let showBackTop = false;
+  let scrollRaf: number | null = null;
+
+  function onPreviewScroll() {
+    if (scrollRaf !== null) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = null;
+      if (!scrollEl) return;
+      const maxScroll = scrollEl.scrollHeight - scrollEl.clientHeight;
+      readProgress = maxScroll > 20 ? Math.min(1, Math.max(0, scrollEl.scrollTop / maxScroll)) : 0;
+      showBackTop = scrollEl.scrollTop > 420;
+    });
+  }
+
+  function decorateInlineCodeRefs(root: HTMLElement) {
+    if (!isTauri) return;
+    root.querySelectorAll("code").forEach((el) => {
+      if (el.closest("pre") || el.closest("a")) return;
+      const txt = el.textContent?.trim() ?? "";
+      if (parseCodeReference(txt)) {
+        el.classList.add("code-ref-inline");
+        if (!el.getAttribute("title")) {
+          el.setAttribute("title", "点击速览源码（若已关联代码目录）");
+        }
+      }
+    });
+  }
   let lightboxItem: LightboxItem | null = null;
 
   // 预览滚动位置缓存：模块级 Map，跨组件生命周期保留，
@@ -104,6 +133,8 @@
     container.querySelectorAll<HTMLButtonElement>(".code-wrap-btn").forEach((btn) => {
       btn.title = tr("code.wrap");
     });
+
+    decorateInlineCodeRefs(container);
 
     // 仅阅读模式下由预览区监听标题滚动更新大纲高亮；编辑/分栏模式由编辑器主导，避免竞态覆盖
     if (mode === "read") {
@@ -486,6 +517,16 @@
       return;
     }
 
+    const codeEl = target.closest("code");
+    if (codeEl && !codeEl.closest("pre") && !codeEl.closest("a")) {
+      const selText = window.getSelection()?.toString().trim() ?? "";
+      const rawCode = codeEl.textContent?.trim() ?? "";
+      if (!selText && isTauri && parseCodeReference(rawCode)) {
+        void openCodePeek(rawCode, $doc.path, getLinkedReposForDoc($aiConfig, $doc.path), true);
+        return;
+      }
+    }
+
     const img = target.closest("img") as HTMLImageElement | null;
     if (img && !img.closest("a") && img.src) {
       lightboxItem = { kind: "image", src: img.src, alt: img.alt ?? "" };
@@ -576,6 +617,9 @@
     let candidates: string[];
     if (/\.(md|markdown|mdx|txt)$/i.test(resolved)) {
       candidates = [resolved];
+    } else if (parseCodeReference(href)) {
+      void openCodePeek(href, $doc.path, getLinkedReposForDoc($aiConfig, $doc.path), false);
+      return;
     } else if (/[\\/]$/.test(rawPath)) {
       candidates = [`${resolved}${sep}README.md`, `${resolved}${sep}readme.md`];
     } else if (!name.includes(".")) {
@@ -735,6 +779,7 @@
   onDestroy(() => {
     io?.disconnect();
     io = null;
+    if (scrollRaf !== null) cancelAnimationFrame(scrollRaf);
     // 卸载前存出当前标签滚动位置
     if (lastTabId && scrollEl) previewScrollTops.set(lastTabId, scrollEl.scrollTop);
   });
@@ -745,9 +790,13 @@
   class="preview-scroll"
   class:full={mode === "read"}
   bind:this={scrollEl}
+  on:scroll={onPreviewScroll}
   on:click={handlePreviewClick}
   on:auxclick={handleAuxClick}
 >
+  <div class="read-progress-track" aria-hidden="true">
+    <div class="read-progress-fill" style="transform: scaleX({readProgress})"></div>
+  </div>
   <PreviewFind
     bind:this={findRef}
     visible={findOpen}
@@ -765,6 +814,15 @@
     </div>
   {/if}
   <div class="prose reading-col" bind:this={container}></div>
+  {#if showBackTop}
+    <button
+      type="button"
+      class="back-top-btn"
+      on:click|stopPropagation={() => scrollEl?.scrollTo({ top: 0, behavior: "smooth" })}
+      title="回到顶部"
+      aria-label="回到顶部"
+    >↑</button>
+  {/if}
 </div>
 
 <Lightbox item={lightboxItem} onClose={() => (lightboxItem = null)} />
@@ -820,5 +878,55 @@
     max-width: var(--reading-max-width);
     margin: 0 auto;
     padding: 2rem clamp(1rem, 4vw, 3rem) 4rem;
+  }
+  .read-progress-track {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    height: 2px;
+    width: 100%;
+    background: transparent;
+    pointer-events: none;
+  }
+  .read-progress-fill {
+    height: 100%;
+    width: 100%;
+    transform-origin: left center;
+    background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 65%, #38bdf8));
+    transition: transform 0.08s linear;
+  }
+  .preview-scroll :global(code.code-ref-inline) {
+    cursor: pointer;
+    border-bottom: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent);
+    transition: background 0.14s, color 0.14s;
+  }
+  .preview-scroll :global(code.code-ref-inline:hover) {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .back-top-btn {
+    position: sticky;
+    float: right;
+    right: 18px;
+    bottom: 18px;
+    margin: 0 18px 18px 0;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--bg-elevated) 86%, transparent);
+    backdrop-filter: blur(8px);
+    color: var(--fg);
+    font-size: 16px;
+    font-weight: 700;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+    cursor: pointer;
+    z-index: 30;
+    transition: transform 0.15s, border-color 0.15s, color 0.15s;
+  }
+  .back-top-btn:hover {
+    transform: translateY(-2px);
+    border-color: var(--accent);
+    color: var(--accent);
   }
 </style>

@@ -58,6 +58,13 @@ export interface CustomPrompt {
 }
 
 export type AiScopeMode = "single" | "tabs" | "folder";
+export type ComposerDockMode = "bottom" | "top" | "float";
+
+export interface FloatingRect {
+  x: number;
+  y: number;
+  width: number;
+}
 
 export interface LinkedDirEntry {
   path: string;
@@ -76,6 +83,9 @@ export interface AiConfig {
   persistHistory?: boolean;
   panelWidth: number;
   inputHeight?: number;
+  composerDock?: ComposerDockMode;
+  composerFloatPos?: FloatingRect;
+  aiToolsCollapsed?: boolean;
   customPrompts: CustomPrompt[];
   shortcuts?: AiShortcuts;
   /** 按文档所在目录（或 __global__）记忆关联的源码仓库/资料目录（兼容旧版 string[] 与新版开关对象） */

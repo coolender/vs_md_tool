@@ -78,6 +78,35 @@ function highlight(code: string, lang: string): string {
   return `<pre class="shiki"><code>${escapeHtml(code)}</code></pre>`;
 }
 
+/** 按行异步高亮源码（复用 built-in Shiki，供源码速览浮窗展示带行号的语法高亮） */
+export async function highlightLinesToHtml(
+  code: string,
+  lang: string,
+): Promise<string[]> {
+  try {
+    const hl = await ensureHighlighter();
+    const res = hl.codeToTokens(code, {
+      lang: (lang || "text") as never,
+      theme: currentThemeName(),
+    });
+    return res.tokens.map((lineTokens) => {
+      if (!lineTokens.length) return "&nbsp;";
+      return lineTokens
+        .map((tok) => {
+          const styles: string[] = [];
+          if (tok.color) styles.push(`color:${tok.color}`);
+          if (tok.fontStyle && (tok.fontStyle & 1) !== 0) styles.push("font-style:italic");
+          if (tok.fontStyle && (tok.fontStyle & 2) !== 0) styles.push("font-weight:600");
+          const safe = escapeHtml(tok.content);
+          return styles.length ? `<span style="${styles.join(";")}">${safe}</span>` : safe;
+        })
+        .join("");
+    });
+  } catch {
+    return code.split(/\r?\n/).map((line) => (line ? escapeHtml(line) : "&nbsp;"));
+  }
+}
+
 function escapeHtml(s: string): string {
   return s
     .replace(/&/g, "&amp;")

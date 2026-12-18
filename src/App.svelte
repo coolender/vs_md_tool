@@ -50,6 +50,7 @@
   import { scheduleAutoSave } from "./lib/stores/fileWatch.ts";
   import { setContent, findTabByPath } from "./lib/stores/doc.ts";
   import { parseLocalHref, resolveLocalPath } from "./lib/utils.ts";
+  import { codePeekTarget } from "./lib/ai/codePeek.ts";
   import Lightbox, { type LightboxItem } from "./lib/components/Lightbox.svelte";
   import { get } from "svelte/store";
   import { tr } from "./lib/i18n/index.ts";
@@ -817,6 +818,12 @@
   {/if}
 
   <Lightbox item={aiLightboxItem} onClose={() => (aiLightboxItem = null)} />
+
+  {#if $codePeekTarget}
+    {#await import("./lib/components/CodePeekModal.svelte") then { default: CodePeekModal }}
+      <CodePeekModal />
+    {/await}
+  {/if}
 </div>
 
 <style>
