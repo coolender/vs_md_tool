@@ -59,11 +59,19 @@ export interface CustomPrompt {
 
 export type AiScopeMode = "single" | "tabs" | "folder";
 export type ComposerDockMode = "bottom" | "top" | "float";
+export type AiPanelMode = "docked" | "floating";
 
 export interface FloatingRect {
   x: number;
   y: number;
   width: number;
+}
+
+export interface FloatingPanelRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 export interface LinkedDirEntry {
@@ -82,6 +90,8 @@ export interface AiConfig {
   sidecarAnnotations: boolean;
   persistHistory?: boolean;
   panelWidth: number;
+  panelMode?: AiPanelMode;
+  panelFloatRect?: FloatingPanelRect;
   inputHeight?: number;
   composerDock?: ComposerDockMode;
   composerFloatPos?: FloatingRect;

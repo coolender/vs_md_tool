@@ -51,6 +51,7 @@
   import { setContent, findTabByPath } from "./lib/stores/doc.ts";
   import { parseLocalHref, resolveLocalPath } from "./lib/utils.ts";
   import { codePeekTarget } from "./lib/ai/codePeek.ts";
+  import type { AiPanelMode } from "./lib/ai/types.ts";
   import Lightbox, { type LightboxItem } from "./lib/components/Lightbox.svelte";
   import { get } from "svelte/store";
   import { tr } from "./lib/i18n/index.ts";
@@ -62,6 +63,16 @@
   let aiPanelWidth = $aiConfig.panelWidth ?? 360;
   let lastNormalAiWidth = 380;
   let resizingAiPanel = false;
+  let aiPanelMode: AiPanelMode = $aiConfig.panelMode ?? "docked";
+  let aiFloatW = $aiConfig.panelFloatRect?.width ?? 460;
+  let aiFloatH = $aiConfig.panelFloatRect?.height ?? 620;
+  let aiFloatX = $aiConfig.panelFloatRect?.x ?? 480;
+  let aiFloatY = $aiConfig.panelFloatRect?.y ?? 72;
+  let aiFloatRectReady = Boolean($aiConfig.panelFloatRect);
+  let aiFloatMaximized = false;
+  let preMaxAiRect: { x: number; y: number; width: number; height: number } | null = null;
+  let draggingAiFloat = false;
+  let resizingAiFloat = false;
   let aiLightboxItem: LightboxItem | null = null;
 
   $: if (!resizingSidebar) {
@@ -70,6 +81,16 @@
   $: if (!resizingAiPanel) {
     aiPanelWidth = $aiConfig.panelWidth ?? 360;
   }
+  $: if (!draggingAiFloat && !resizingAiFloat) {
+    if ($aiConfig.panelMode) aiPanelMode = $aiConfig.panelMode;
+    if ($aiConfig.panelFloatRect) {
+      aiFloatX = $aiConfig.panelFloatRect.x;
+      aiFloatY = $aiConfig.panelFloatRect.y;
+      aiFloatW = $aiConfig.panelFloatRect.width;
+      aiFloatH = $aiConfig.panelFloatRect.height;
+      aiFloatRectReady = true;
+    }
+  }
 
   // 预加载 Shiki（不阻塞首屏）
   onMount(() => {
@@ -77,7 +98,7 @@
     void loadSettings();
     void loadThemePrefs();
     void loadBookmarks();
-    void loadAiConfig();
+    void loadAiConfig().then(() => clampAiFloatRect());
     setupCloseGuard();
     setupShortcuts();
     setupMouseNav();
@@ -735,7 +756,145 @@
     }
     updateAiConfig({ panelWidth: aiPanelWidth });
   }
+
+  function clampAiFloatRect() {
+    if (typeof window === "undefined") return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (!aiFloatRectReady && !$aiConfig.panelFloatRect) {
+      aiFloatW = Math.min(540, Math.max(360, Math.round(vw * 0.36)));
+      aiFloatH = Math.min(680, Math.max(420, Math.round(vh * 0.72)));
+      aiFloatX = Math.max(16, vw - aiFloatW - 24);
+      aiFloatY = Math.max(64, Math.round((vh - aiFloatH) / 2));
+      return;
+    }
+    aiFloatW = Math.max(340, Math.min(vw - 24, aiFloatW));
+    aiFloatH = Math.max(320, Math.min(vh - 48, aiFloatH));
+    aiFloatX = Math.max(8, Math.min(vw - Math.min(aiFloatW, 200), aiFloatX));
+    aiFloatY = Math.max(8, Math.min(vh - 80, aiFloatY));
+  }
+
+  function toggleAiPanelMode() {
+    const next: AiPanelMode = aiPanelMode === "floating" ? "docked" : "floating";
+    aiPanelMode = next;
+    aiFloatMaximized = false;
+    preMaxAiRect = null;
+    if (next === "floating") {
+      clampAiFloatRect();
+      aiFloatRectReady = true;
+      updateAiConfig({
+        panelMode: next,
+        panelFloatRect: { x: aiFloatX, y: aiFloatY, width: aiFloatW, height: aiFloatH },
+      });
+    } else {
+      updateAiConfig({ panelMode: next });
+    }
+  }
+
+  function toggleAiFloatMax() {
+    if (typeof window === "undefined") return;
+    if (aiFloatMaximized && preMaxAiRect) {
+      aiFloatX = preMaxAiRect.x;
+      aiFloatY = preMaxAiRect.y;
+      aiFloatW = preMaxAiRect.width;
+      aiFloatH = preMaxAiRect.height;
+      aiFloatMaximized = false;
+      preMaxAiRect = null;
+    } else {
+      preMaxAiRect = { x: aiFloatX, y: aiFloatY, width: aiFloatW, height: aiFloatH };
+      aiFloatX = 20;
+      aiFloatY = 48;
+      aiFloatW = Math.max(420, window.innerWidth - 40);
+      aiFloatH = Math.max(360, window.innerHeight - 76);
+      aiFloatMaximized = true;
+    }
+    clampAiFloatRect();
+    updateAiConfig({
+      panelFloatRect: { x: aiFloatX, y: aiFloatY, width: aiFloatW, height: aiFloatH },
+    });
+  }
+
+  function startAiFloatDrag(e: PointerEvent) {
+    if (e.button !== 0) return;
+    const el = e.target as HTMLElement | null;
+    if (el?.closest("button, select, input")) return;
+    e.preventDefault();
+    draggingAiFloat = true;
+    aiFloatMaximized = false;
+    preMaxAiRect = null;
+    document.body.style.userSelect = "none";
+    const offX = e.clientX - aiFloatX;
+    const offY = e.clientY - aiFloatY;
+    const onMove = (ev: PointerEvent) => {
+      aiFloatX = Math.max(
+        8,
+        Math.min(window.innerWidth - Math.min(aiFloatW, 200), ev.clientX - offX),
+      );
+      aiFloatY = Math.max(8, Math.min(window.innerHeight - 80, ev.clientY - offY));
+    };
+    const finish = () => {
+      if (!draggingAiFloat) return;
+      draggingAiFloat = false;
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      updateAiConfig({
+        panelFloatRect: { x: aiFloatX, y: aiFloatY, width: aiFloatW, height: aiFloatH },
+      });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  }
+
+  function startAiFloatResize(edge: "w" | "e" | "s" | "se", e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    resizingAiFloat = true;
+    aiFloatMaximized = false;
+    preMaxAiRect = null;
+    document.body.style.userSelect = "none";
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const ix = aiFloatX;
+    const iy = aiFloatY;
+    const iw = aiFloatW;
+    const ih = aiFloatH;
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - sx;
+      const dy = ev.clientY - sy;
+      if (edge === "w") {
+        const right = ix + iw;
+        const nextW = Math.max(340, Math.min(right - 8, Math.round(iw - dx)));
+        aiFloatW = nextW;
+        aiFloatX = right - nextW;
+      } else if (edge === "e" || edge === "se") {
+        aiFloatW = Math.max(340, Math.min(window.innerWidth - ix - 8, Math.round(iw + dx)));
+      }
+      if (edge === "s" || edge === "se") {
+        aiFloatH = Math.max(320, Math.min(window.innerHeight - iy - 8, Math.round(ih + dy)));
+      }
+    };
+    const finish = () => {
+      if (!resizingAiFloat) return;
+      resizingAiFloat = false;
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      updateAiConfig({
+        panelFloatRect: { x: aiFloatX, y: aiFloatY, width: aiFloatW, height: aiFloatH },
+      });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  }
 </script>
+
+<svelte:window on:resize={clampAiFloatRect} />
 
 <div class="app" data-mode={$mode}>
   <Toolbar
@@ -782,7 +941,7 @@
       <EditorPane bind:this={editorPaneRef} />
     </main>
 
-    {#if $aiConfig.enabled && $aiPanelOpen}
+    {#if $aiConfig.enabled && $aiPanelOpen && aiPanelMode === "docked"}
       <!-- svelte-ignore a11y-no-static-element-interactions -->
       <div
         class="ai-resizer"
@@ -794,6 +953,8 @@
       <div class="ai-drawer-wrap" style="width: {aiPanelWidth}px">
         {#await import("./lib/ai/AiPanel.svelte") then { default: AiPanel }}
           <AiPanel
+            isFloating={false}
+            onToggleFloat={toggleAiPanelMode}
             isWide={aiPanelWidth >= 560}
             onToggleWide={toggleAiPanelWide}
             onJumpHeading={jumpToHeading}
@@ -815,6 +976,70 @@
         onEditorRewrite={(inst, label) => editorPaneRef?.triggerInlineAi?.(inst, label)}
       />
     {/await}
+  {/if}
+
+  {#if $aiConfig.enabled && $aiPanelOpen && aiPanelMode === "floating"}
+    <div
+      class="ai-float-dialog"
+      class:maximized={aiFloatMaximized}
+      role="dialog"
+      aria-label="AI 伴读助手"
+      style="left: {aiFloatX}px; top: {aiFloatY}px; width: {aiFloatW}px; height: {aiFloatH}px;"
+    >
+      <!-- svelte-ignore a11y-no-static-element-interactions -->
+      <div
+        class="ai-float-bar"
+        on:pointerdown={startAiFloatDrag}
+        on:dblclick={toggleAiFloatMax}
+        title="按住拖动悬浮对话框，双击放大/还原"
+      >
+        <span class="afb-title">⠿ ✨ AI 伴读助手</span>
+        <div class="afb-actions">
+          <button
+            type="button"
+            class="afb-btn"
+            on:click={toggleAiPanelMode}
+            title="停靠回右侧边栏"
+          >📌 停靠</button>
+          <button
+            type="button"
+            class="afb-btn"
+            on:click={toggleAiFloatMax}
+            title={aiFloatMaximized ? "还原悬浮窗大小" : "放大悬浮窗"}
+          >{aiFloatMaximized ? "⤡" : "⤢"}</button>
+          <button
+            type="button"
+            class="afb-btn"
+            on:click={() => aiPanelOpen.set(false)}
+            title="关闭 AI 助手"
+          >×</button>
+        </div>
+      </div>
+      <div class="ai-float-body">
+        {#await import("./lib/ai/AiPanel.svelte") then { default: AiPanel }}
+          <AiPanel
+            isFloating={true}
+            onToggleFloat={toggleAiPanelMode}
+            isWide={aiFloatMaximized || aiFloatW >= 560}
+            onToggleWide={toggleAiFloatMax}
+            onJumpHeading={jumpToHeading}
+            onJumpLine={(ln) => void editorPaneRef?.scrollToLine?.(ln)}
+            onOpenLocalLink={(href) => void openLocalHrefFromAi(href)}
+            onInsertIntoDoc={insertAiIntoDoc}
+            onSolidifyXRay={solidifyXRayFromPanel}
+            onOpenLightbox={(svgHtml) => (aiLightboxItem = { kind: "svg", svgHtml })}
+          />
+        {/await}
+      </div>
+      <!-- svelte-ignore a11y-no-static-element-interactions -->
+      <div class="af-handle af-w" on:pointerdown={(e) => startAiFloatResize("w", e)} title="拖动调整左边界"></div>
+      <!-- svelte-ignore a11y-no-static-element-interactions -->
+      <div class="af-handle af-e" on:pointerdown={(e) => startAiFloatResize("e", e)} title="拖动调整右边界"></div>
+      <!-- svelte-ignore a11y-no-static-element-interactions -->
+      <div class="af-handle af-s" on:pointerdown={(e) => startAiFloatResize("s", e)} title="拖动调整底边高度"></div>
+      <!-- svelte-ignore a11y-no-static-element-interactions -->
+      <div class="af-handle af-se" on:pointerdown={(e) => startAiFloatResize("se", e)} title="拖动右下角缩放"></div>
+    </div>
   {/if}
 
   <Lightbox item={aiLightboxItem} onClose={() => (aiLightboxItem = null)} />
@@ -975,5 +1200,103 @@
   .ai-resizer:hover,
   .ai-resizer.dragging {
     background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  .ai-float-dialog {
+    position: fixed;
+    z-index: 205;
+    display: flex;
+    flex-direction: column;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--bg) 96%, transparent);
+    backdrop-filter: blur(12px);
+    box-shadow:
+      0 18px 48px rgba(0, 0, 0, 0.24),
+      0 0 0 1px color-mix(in srgb, var(--accent) 14%, transparent);
+    overflow: hidden;
+  }
+  .ai-float-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 10px;
+    background: var(--bg-soft);
+    border-bottom: 1px solid var(--border-soft);
+    cursor: grab;
+    user-select: none;
+    flex-shrink: 0;
+  }
+  .ai-float-bar:active {
+    cursor: grabbing;
+  }
+  .afb-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .afb-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .afb-btn {
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 5px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg);
+    color: var(--fg-soft);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .afb-btn:hover {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+  .ai-float-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .af-handle {
+    position: absolute;
+    z-index: 4;
+  }
+  .af-w {
+    left: 0;
+    top: 28px;
+    bottom: 14px;
+    width: 6px;
+    cursor: ew-resize;
+  }
+  .af-e {
+    right: 0;
+    top: 28px;
+    bottom: 14px;
+    width: 6px;
+    cursor: ew-resize;
+  }
+  .af-s {
+    left: 10px;
+    right: 14px;
+    bottom: 0;
+    height: 6px;
+    cursor: ns-resize;
+  }
+  .af-se {
+    right: 2px;
+    bottom: 2px;
+    width: 14px;
+    height: 14px;
+    cursor: nwse-resize;
+    border-radius: 2px;
+    background: linear-gradient(135deg, transparent 50%, var(--border) 50%);
+    opacity: 0.8;
+  }
+  .af-se:hover {
+    opacity: 1;
+    background: linear-gradient(135deg, transparent 50%, var(--accent) 50%);
   }
 </style>

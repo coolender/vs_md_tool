@@ -4,12 +4,14 @@ import { PROVIDER_PRESETS } from "./presets.ts";
 import type {
   AiActionDispatch,
   AiConfig,
+  AiPanelMode,
   AiProfile,
   AiScopeMode,
   AiShortcuts,
   ChatMessage,
   ComposerDockMode,
   DiffProposal,
+  FloatingPanelRect,
   FloatingRect,
   LinkedDirEntry,
   SelectionPopoverMode,
@@ -49,6 +51,7 @@ const DEFAULTS: AiConfig = {
   sidecarAnnotations: true,
   persistHistory: true,
   panelWidth: 360,
+  panelMode: "docked",
   inputHeight: 76,
   composerDock: "bottom",
   aiToolsCollapsed: false,
@@ -117,6 +120,18 @@ function mergeConfig(raw: Partial<AiConfig> | null | undefined): AiConfig {
       raw?.defaultScopeMode === "tabs" || raw?.defaultScopeMode === "folder"
         ? raw.defaultScopeMode
         : ("single" satisfies AiScopeMode),
+    panelMode:
+      raw?.panelMode === "floating"
+        ? "floating"
+        : ("docked" satisfies AiPanelMode),
+    panelFloatRect:
+      raw?.panelFloatRect &&
+      typeof raw.panelFloatRect.x === "number" &&
+      typeof raw.panelFloatRect.y === "number" &&
+      typeof raw.panelFloatRect.width === "number" &&
+      typeof raw.panelFloatRect.height === "number"
+        ? (raw.panelFloatRect as FloatingPanelRect)
+        : undefined,
     composerDock:
       raw?.composerDock === "top" || raw?.composerDock === "float"
         ? raw.composerDock

@@ -94,6 +94,12 @@
   export let onOpenLightbox: (svgHtml: string) => void = () => {};
   export let isWide = false;
   export let onToggleWide: () => void = () => {};
+  export let isFloating = false;
+  export let onToggleFloat: () => void = () => {};
+
+  $: effectiveComposerDock = (
+    isFloating && composerDock === "float" ? "bottom" : composerDock
+  ) as ComposerDockMode;
 
   let inputHeight = $aiConfig.inputHeight ?? 76;
   let resizingInput = false;
@@ -1126,7 +1132,7 @@
     document.body.style.cursor = "row-resize";
     const startY = e.clientY;
     const startH = inputHeight;
-    const dir = composerDock === "top" ? 1 : -1;
+    const dir = effectiveComposerDock === "top" ? 1 : -1;
     const onMove = (ev: PointerEvent) => {
       inputHeight = Math.max(48, Math.min(360, Math.round(startH + dir * (ev.clientY - startY))));
     };
@@ -1410,6 +1416,13 @@
     <button
       type="button"
       class="icon-btn"
+      class:active-mode={isFloating}
+      on:click={onToggleFloat}
+      title={isFloating ? "停靠回右侧边栏" : "切换为可拖动悬浮对话框"}
+    >{isFloating ? "📌" : "🪟"}</button>
+    <button
+      type="button"
+      class="icon-btn"
       on:click={onToggleWide}
       title={isWide ? "还原 AI 面板宽度" : "加宽 AI 面板"}
     >{isWide ? "⤡" : "⤢"}</button>
@@ -1455,8 +1468,8 @@
   </div>
 
   {#if panelTab === "chat"}
-    {#snippet chatComposer(isFloating: boolean)}
-      {#if isFloating}
+    {#snippet chatComposer(composerFloating: boolean)}
+      {#if composerFloating}
         <!-- svelte-ignore a11y-no-static-element-interactions -->
         <div class="float-drag-bar" on:pointerdown={startFloatDrag}>
           <span class="fdb-title">⠿ 悬浮提问窗（可拖动 / 右下角缩放）</span>
@@ -1495,7 +1508,7 @@
         </div>
       {/if}
 
-      {#if composerDock === "bottom"}
+      {#if effectiveComposerDock === "bottom"}
         <!-- svelte-ignore a11y-no-static-element-interactions -->
         <div
           class="input-resizer"
@@ -1515,28 +1528,30 @@
           on:keydown={handleComposerKeydown}
         ></textarea>
         <div class="send-col">
-          {#if !isFloating}
+          {#if !composerFloating}
             <div class="dock-btns">
               <button
                 type="button"
                 class="dock-btn"
-                class:active={composerDock === "top"}
+                class:active={effectiveComposerDock === "top"}
                 on:click={() => setComposerDock("top")}
                 title="停靠提问窗到上方"
               >⬆</button>
               <button
                 type="button"
                 class="dock-btn"
-                class:active={composerDock === "bottom"}
+                class:active={effectiveComposerDock === "bottom"}
                 on:click={() => setComposerDock("bottom")}
                 title="停靠提问窗到底部"
               >⬇</button>
-              <button
-                type="button"
-                class="dock-btn"
-                on:click={() => setComposerDock("float")}
-                title="脱离面板自由悬浮（可拖动与缩放）"
-              >🎈</button>
+              {#if !isFloating}
+                <button
+                  type="button"
+                  class="dock-btn"
+                  on:click={() => setComposerDock("float")}
+                  title="脱离面板自由悬浮（可拖动与缩放）"
+                >🎈</button>
+              {/if}
             </div>
           {/if}
           {#if streaming}
@@ -1552,7 +1567,7 @@
         </div>
       </div>
 
-      {#if composerDock === "top"}
+      {#if effectiveComposerDock === "top"}
         <!-- svelte-ignore a11y-no-static-element-interactions -->
         <div
           class="input-resizer top-mode"
@@ -1563,7 +1578,7 @@
         ></div>
       {/if}
 
-      {#if isFloating}
+      {#if composerFloating}
         <!-- svelte-ignore a11y-no-static-element-interactions -->
         <div
           class="float-resize-grip"
@@ -1867,7 +1882,7 @@
     {/if}
     {/if}
 
-    {#if composerDock === "top"}
+    {#if effectiveComposerDock === "top"}
       {@render chatComposer(false)}
     {/if}
 
@@ -1989,9 +2004,9 @@
       {/each}
     </div>
 
-    {#if composerDock === "bottom"}
+    {#if effectiveComposerDock === "bottom"}
       {@render chatComposer(false)}
-    {:else if composerDock === "float"}
+    {:else if effectiveComposerDock === "float"}
       <div
         class="composer-float"
         style="left: {floatX}px; top: {floatY}px; width: {floatW}px;"
@@ -2184,6 +2199,10 @@
   .icon-btn:hover {
     background: var(--bg-soft);
     color: var(--fg);
+  }
+  .icon-btn.active-mode {
+    background: var(--accent-soft);
+    color: var(--accent);
   }
   .cc-live-bar {
     display: flex;
