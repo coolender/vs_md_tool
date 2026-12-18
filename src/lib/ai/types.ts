@@ -57,6 +57,13 @@ export interface CustomPrompt {
   target: "chat" | "selection" | "rewrite";
 }
 
+export type AiScopeMode = "single" | "tabs" | "folder";
+
+export interface LinkedDirEntry {
+  path: string;
+  enabled: boolean;
+}
+
 export interface AiConfig {
   enabled: boolean; // 默认 false：未启用时完全静默
   activeProfileId: string;
@@ -71,8 +78,12 @@ export interface AiConfig {
   inputHeight?: number;
   customPrompts: CustomPrompt[];
   shortcuts?: AiShortcuts;
-  /** 按文档所在目录（或 __global__）记忆关联的源码仓库/目录路径 */
-  linkedRepos?: Record<string, string[]>;
+  /** 按文档所在目录（或 __global__）记忆关联的源码仓库/资料目录（兼容旧版 string[] 与新版开关对象） */
+  linkedRepos?: Record<string, (string | LinkedDirEntry)[]>;
+  /** 最近关联过的目录历史（全局复用，最多 10 条） */
+  recentLinkedDirs?: string[];
+  /** 记住上次选择的文档上下文范围 */
+  defaultScopeMode?: AiScopeMode;
   /** 启动外部编程工具时是否默认使用只读分析模式（防误改/误删源码） */
   codingToolReadOnly?: boolean;
 }
@@ -99,6 +110,7 @@ export interface ChatMessage {
   streaming?: boolean;
   error?: string;
   mindmapLinks?: MindmapNodeLink[];
+  sources?: string[];
   meta?: AiResponseMeta;
   createdAt: number;
 }

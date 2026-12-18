@@ -15,8 +15,10 @@
     mutePopoverForSession,
     unmutePopoverDoc,
     unmutePopoverAll,
+    getLinkedDirEntriesForDoc,
     getLinkedReposForDoc,
     addLinkedRepoForDoc,
+    toggleLinkedRepoForDoc,
     removeLinkedRepoForDoc,
   } from "./store.ts";
   import {
@@ -52,7 +54,8 @@
   import {
     buildSingleDocContext,
     retrieveMultiDocContext,
-    gatherRepoCodeContext,
+    gatherRepoCodeContextWithSources,
+    gatherLinkedDocsContext,
     scanFolderAndBrokenLinks,
     type DocCandidate,
   } from "./context.ts";
@@ -71,6 +74,7 @@
   import type {
     AiActionDispatch,
     AiResponseMeta,
+    AiScopeMode,
     ChatMessage,
     DetectedCcTarget,
     ExternalToolInfo,
@@ -104,7 +108,7 @@
   }
 
   let panelTab: "chat" | "quiz" | "notes" = "chat";
-  let scopeMode: "single" | "repo" | "tabs" | "folder" = "single";
+  let scopeMode: AiScopeMode = $aiConfig.defaultScopeMode ?? "single";
   let extraFilePaths: string[] = [];
   let showFilePicker = false;
   let filePickerQuery = "";
@@ -112,14 +116,33 @@
   let workspaceFiles: PickerFileItem[] = [];
 
   // 关联源码仓库与外部编程工具状态
+  let recentDirsOpen = false;
   let codingToolsOpen = false;
   let codingTools: ExternalToolInfo[] = [];
   let codingToolsLoading = false;
   let handoffSelection = "";
+  let selectedToolWorkDir = "";
+  let expandedSourcesMap: Record<string, boolean> = {};
   let toolToast = "";
   let toolToastTimer: ReturnType<typeof setTimeout> | null = null;
 
-  $: linkedRepos = getLinkedReposForDoc($aiConfig, $doc.path);
+  $: linkedEntries = getLinkedDirEntriesForDoc($aiConfig, $doc.path);
+  $: linkedRepos = linkedEntries.filter((e) => e.enabled).map((e) => e.path);
+  $: recentSuggestions = ($aiConfig.recentLinkedDirs ?? []).filter(
+    (r) =>
+      !linkedEntries.some(
+        (e) =>
+          e.path.replace(/\\/g, "/").toLowerCase() ===
+          r.replace(/\\/g, "/").toLowerCase(),
+      ),
+  );
+  $: {
+    const curDocDir = docDir($doc.path);
+    const validTargets = [...linkedRepos, ...(curDocDir ? [curDocDir] : [])];
+    if (!selectedToolWorkDir || !validTargets.includes(selectedToolWorkDir)) {
+      selectedToolWorkDir = validTargets[0] ?? "";
+    }
+  }
   $: codingToolReadOnly = $aiConfig.codingToolReadOnly ?? true;
   $: filteredPickerFiles = workspaceFiles
     .filter((wf) => {
@@ -376,62 +399,41 @@
     return blocks.join("\n\n");
   }
 
-  async function buildContextForQuery(userQuery: string): Promise<string> {
+  async function buildContextForQuery(
+    userQuery: string,
+  ): Promise<{ context: string; sources: string[] }> {
     const curHeadingId = get(activeHeadingId);
+    const sources: string[] = [];
+    const seenSource = new Set<string>();
+    const addSource = (s: string) => {
+      if (s && !seenSource.has(s)) {
+        seenSource.add(s);
+        sources.push(s);
+      }
+    };
+
     const mdAttachments = extraFilePaths.filter((p) => !CODE_ATTACHMENT_RE.test(p));
     const codeAttachmentText = await buildAttachedCodeSnippets(extraFilePaths);
-
-    if (scopeMode === "single" && extraFilePaths.length === 0) {
-      return buildSingleDocContext($doc.content, $doc.path, curHeadingId, 14000, userQuery);
-    }
-
-    if (scopeMode === "repo") {
-      const docCtx = buildSingleDocContext(
-        $doc.content,
-        $doc.path,
-        curHeadingId,
-        10000,
-        userQuery,
-      );
-      const repoCodeCtx = await gatherRepoCodeContext(
-        $doc.path,
-        `${userQuery}\n${docCtx.slice(0, 4500)}`,
-        linkedRepos,
-      );
-      const extraMdCtx = await (async () => {
-        if (mdAttachments.length === 0) return "";
-        const mdCands: DocCandidate[] = [];
-        for (const p of mdAttachments) {
-          try {
-            const content = await readTextFile(p);
-            mdCands.push({ path: p, relPath: basename(p), content });
-          } catch {
-            /* skip */
-          }
-        }
-        return mdCands.length ? retrieveMultiDocContext(userQuery, mdCands, 4) : "";
-      })();
-      return [
-        docCtx,
-        repoCodeCtx ? `[关联源码库真实代码片段]\n${repoCodeCtx}` : "",
-        extraMdCtx ? `[附加参考文档]\n${extraMdCtx}` : "",
-        codeAttachmentText ? `[手动附加源码文件]\n${codeAttachmentText}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n\n");
+    for (const p of extraFilePaths) {
+      addSource(`@${basename(p)}`);
     }
 
     const candidates: DocCandidate[] = [];
+    const includedPaths: string[] = [];
     const curDir = docDir($doc.path);
+    let baseDocContext = "";
 
     if (scopeMode === "tabs") {
-      for (const t of get(tabs)) {
+      const tabList = get(tabs);
+      for (const t of tabList) {
+        if (t.path) includedPaths.push(t.path);
         candidates.push({
           path: t.path ?? t.name,
           relPath: t.path ? basename(t.path) : t.name,
           content: t.content,
         });
       }
+      addSource(`已开标签(${tabList.length})`);
     } else if (scopeMode === "folder" && curDir && isTauri) {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
@@ -440,6 +442,7 @@
           { dir: curDir, includeCode: false, maxFiles: 40 },
         );
         for (const f of list) {
+          includedPaths.push(f.path);
           try {
             const content = await readTextFile(f.path);
             candidates.push({ path: f.path, relPath: f.rel_path, content });
@@ -447,29 +450,33 @@
             /* skip */
           }
         }
+        if (candidates.length > 0) addSource(`同目录文档(${candidates.length})`);
       } catch {
         /* ignore */
       }
     } else {
-      const singleBase = buildSingleDocContext(
-        $doc.content,
-        $doc.path,
-        curHeadingId,
-        10000,
-        userQuery,
-      );
+      if ($doc.path) includedPaths.push($doc.path);
+      addSource($doc.path ? basename($doc.path) : "当前文档");
       if (mdAttachments.length === 0) {
-        return [singleBase, codeAttachmentText].filter(Boolean).join("\n\n");
+        baseDocContext = buildSingleDocContext(
+          $doc.content,
+          $doc.path,
+          curHeadingId,
+          linkedRepos.length > 0 ? 10500 : 14000,
+          userQuery,
+        );
+      } else {
+        candidates.push({
+          path: $doc.path ?? "current.md",
+          relPath: $doc.path ? basename($doc.path) : "当前文档",
+          content: $doc.content,
+        });
       }
-      candidates.push({
-        path: $doc.path ?? "current.md",
-        relPath: $doc.path ? basename($doc.path) : "当前文档",
-        content: $doc.content,
-      });
     }
 
     for (const p of mdAttachments) {
       if (candidates.some((c) => c.path === p)) continue;
+      includedPaths.push(p);
       try {
         const content = await readTextFile(p);
         candidates.push({ path: p, relPath: basename(p), content });
@@ -478,8 +485,40 @@
       }
     }
 
-    const mdRetrieved = retrieveMultiDocContext(userQuery, candidates, 8);
-    return [mdRetrieved, codeAttachmentText].filter(Boolean).join("\n\n");
+    if (!baseDocContext && candidates.length > 0) {
+      baseDocContext = retrieveMultiDocContext(userQuery, candidates, 8);
+    }
+
+    let linkedCodeText = "";
+    let linkedDocsText = "";
+    if (linkedRepos.length > 0 && isTauri) {
+      const codeRes = await gatherRepoCodeContextWithSources(
+        $doc.path,
+        `${userQuery}\n${baseDocContext.slice(0, 4500)}`,
+        linkedRepos,
+      );
+      linkedCodeText = codeRes.text;
+      for (const s of codeRes.sources) addSource(s);
+
+      const docsRes = await gatherLinkedDocsContext(
+        userQuery,
+        linkedRepos,
+        includedPaths,
+      );
+      linkedDocsText = docsRes.text;
+      for (const s of docsRes.sources) addSource(s);
+    }
+
+    const context = [
+      baseDocContext,
+      linkedCodeText ? `[关联目录源码片段]\n${linkedCodeText}` : "",
+      linkedDocsText ? `[关联目录参考文档]\n${linkedDocsText}` : "",
+      codeAttachmentText ? `[手动附加源码文件]\n${codeAttachmentText}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
+    return { context, sources };
   }
 
   async function sendChat(
@@ -512,8 +551,13 @@
     streaming = true;
     const t0 = performance.now();
     let streamMeta: AiResponseMeta = {};
+    let replySources: string[] | undefined;
     try {
-      const context = opts?.skipContext ? "" : await buildContextForQuery(actualPrompt);
+      const built = opts?.skipContext
+        ? { context: "", sources: [] }
+        : await buildContextForQuery(actualPrompt);
+      const context = built.context;
+      if (built.sources.length > 0) replySources = built.sources;
       const wireMessages: AiWireMessage[] = [
         { role: "system", content: buildCopilotSystemPrompt($settings.locale) },
       ];
@@ -569,7 +613,14 @@
 
       messages = messages.map((m) =>
         m.id === botMsgId
-          ? { ...m, content: displayText, streaming: false, mindmapLinks, meta: finalMeta }
+          ? {
+              ...m,
+              content: displayText,
+              streaming: false,
+              mindmapLinks,
+              sources: replySources,
+              meta: finalMeta,
+            }
           : m,
       );
       persistSession();
@@ -704,17 +755,21 @@
 
   async function runDocVsCodeCheck(target?: string) {
     if ((!$doc.path && linkedRepos.length === 0) || !isTauri) {
-      alert("源码核验需要打开本地文档，或点击「📂 关联源码」绑定代码库目录。");
+      alert("源码核验需要打开本地文档，或点击「📂 + 关联目录」绑定代码/资料目录。");
       return;
     }
     const checkText =
       target ||
       buildSingleDocContext($doc.content, $doc.path, get(activeHeadingId), 6000, inputText);
-    const codeSnippets = await gatherRepoCodeContext($doc.path, checkText, linkedRepos);
+    const { text: codeSnippets } = await gatherRepoCodeContextWithSources(
+      $doc.path,
+      checkText,
+      linkedRepos,
+    );
     if (!codeSnippets) {
       const hint =
         linkedRepos.length === 0
-          ? "，建议先点击上方「📂 关联源码」选择项目源码根目录后再核验。"
+          ? "，建议先点击上方「📂 + 关联目录」选择项目源码根目录后再核验。"
           : "，可划选含具体函数/文件名（如 `main.py`）的段落再试。";
       await sendChat(
         "🔍 源码一致性核验",
@@ -841,16 +896,23 @@
   }
 
   async function linkSourceRepo() {
-    const dir = await openDirectory("选择要关联的源代码库或文件夹");
+    const dir = await openDirectory("选择要关联的源代码库或文档资料目录（可多次添加多个）");
     if (!dir) return;
     addLinkedRepoForDoc($doc.path, dir);
-    if (scopeMode === "single") {
-      scopeMode = "repo";
-    }
+    recentDirsOpen = false;
     if (showFilePicker) {
       void loadWorkspacePickerFiles();
     }
-    showToolToast(`✓ 已关联源码目录：${basename(dir)}`);
+    showToolToast(`✓ 已关联目录：${basename(dir)}（当前文档及所有上下文范围已自动联合检索）`);
+  }
+
+  function attachRecentDir(dir: string) {
+    addLinkedRepoForDoc($doc.path, dir);
+    recentDirsOpen = false;
+    if (showFilePicker) {
+      void loadWorkspacePickerFiles();
+    }
+    showToolToast(`✓ 已恢复关联目录：${basename(dir)}`);
   }
 
   async function refreshCodingTools() {
@@ -874,13 +936,17 @@
 
   async function handleLaunchCodingTool(tool: ExternalToolInfo) {
     if (!tool.available) return;
-    let workDir = linkedRepos[0] ?? docDir($doc.path) ?? "";
+    let workDir = selectedToolWorkDir || linkedRepos[0] || docDir($doc.path) || "";
     if (!workDir) {
-      const picked = await openDirectory("请选择要在其中打开编程工具的源码根目录");
+      const picked = await openDirectory("请选择要在其中打开编程工具的根目录");
       if (!picked) return;
       addLinkedRepoForDoc($doc.path, picked);
       workDir = picked;
     }
+    const extraDirs = linkedRepos.filter(
+      (d) =>
+        d.replace(/\\/g, "/").toLowerCase() !== workDir.replace(/\\/g, "/").toLowerCase(),
+    );
     const hid = get(activeHeadingId);
     const activeHeading = hid
       ? get(outline).find((o) => o.id === hid)?.text ?? null
@@ -892,7 +958,8 @@
     const prompt = buildCodingHandoffPrompt({
       docPath: $doc.path,
       docName: $doc.path ? basename($doc.path) : "未命名文档",
-      repoDir: linkedRepos[0] ?? workDir,
+      repoDir: workDir,
+      extraDirs,
       selection: handoffSelection,
       question,
       activeHeading,
@@ -906,11 +973,19 @@
     }
 
     try {
-      await launchCodingTool(tool.id, workDir, prompt, $doc.path, codingToolReadOnly);
+      await launchCodingTool(
+        tool.id,
+        workDir,
+        prompt,
+        $doc.path,
+        codingToolReadOnly,
+        extraDirs,
+      );
       codingToolsOpen = false;
       handoffSelection = "";
+      const extraNote = extraDirs.length > 0 ? ` + ${extraDirs.length} 个关联目录` : "";
       showToolToast(
-        `✓ 已${codingToolReadOnly ? "以只读模式" : ""}在 ${basename(workDir)} 启动 ${tool.name}（分析上下文已同步到剪贴板）`,
+        `✓ 已${codingToolReadOnly ? "以只读模式" : ""}在 ${basename(workDir)}${extraNote} 启动 ${tool.name}（上下文已复制）`,
       );
     } catch (e) {
       alert(`启动失败：${String(e instanceof Error ? e.message : e)}`);
@@ -1060,6 +1135,9 @@
     if (popoverCtrlOpen && el && !el.closest(".pop-ctrl-wrap")) {
       popoverCtrlOpen = false;
     }
+    if (recentDirsOpen && el && !el.closest(".recent-repo-wrap")) {
+      recentDirsOpen = false;
+    }
     if (codingToolsOpen && el && !el.closest(".tool-wrap")) {
       codingToolsOpen = false;
     }
@@ -1207,11 +1285,15 @@
 
   {#if panelTab === "chat"}
     <div class="scope-bar">
-      <select class="scope-sel" bind:value={scopeMode} title="提问上下文范围">
-        <option value="single">上下文：当前文档</option>
-        <option value="repo">上下文：当前文档 + 关联源码库</option>
-        <option value="tabs">上下文：所有已开标签</option>
-        <option value="folder">上下文：同目录多文档</option>
+      <select
+        class="scope-sel"
+        bind:value={scopeMode}
+        on:change={() => updateAiConfig({ defaultScopeMode: scopeMode })}
+        title="主文档检索范围（已启用的下方关联目录会在所有模式下自动叠加联合检索）"
+      >
+        <option value="single">文档范围：当前文档</option>
+        <option value="tabs">文档范围：所有已开标签</option>
+        <option value="folder">文档范围：同目录多文档</option>
       </select>
       <div class="at-wrap">
         <button type="button" class="chip" on:click|stopPropagation={toggleFilePicker}>
@@ -1282,22 +1364,72 @@
           type="button"
           class="repo-add-btn"
           on:click={() => void linkSourceRepo()}
-          title="关联一个或多个本地源代码库目录（自动记住在当前文档目录名下，供联合问答、@源码与外部编程工具直达）"
-        >📂 关联源码</button>
-        {#if linkedRepos.length === 0}
-          <span class="repo-hint">可绑定项目代码库以联合解读</span>
+          title="添加一个或多个代码仓库或文档资料目录，与上方文档范围自动叠加联合检索"
+        >📂 + 关联目录</button>
+        {#if recentSuggestions.length > 0}
+          <div class="recent-repo-wrap">
+            <button
+              type="button"
+              class="repo-recent-btn"
+              on:click|stopPropagation={() => (recentDirsOpen = !recentDirsOpen)}
+              title="从最近使用过的目录一键恢复关联"
+            >▾</button>
+            {#if recentDirsOpen}
+              <div
+                class="recent-repo-menu"
+                role="menu"
+                tabindex="-1"
+                on:click|stopPropagation
+                on:keydown={(e) => {
+                  if (e.key === "Escape") recentDirsOpen = false;
+                }}
+              >
+                <div class="rr-title">最近关联目录（点击一键复用）</div>
+                {#each recentSuggestions as dir}
+                  <button
+                    type="button"
+                    class="rr-item"
+                    role="menuitem"
+                    title={dir}
+                    on:click={() => attachRecentDir(dir)}
+                  >
+                    <span class="rr-name">📁 {basename(dir)}</span>
+                    <span class="rr-path">{dir}</span>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
+        {#if linkedEntries.length === 0}
+          <span class="repo-hint">可叠加绑定多个代码库或文档目录</span>
         {:else}
-          {#each linkedRepos as repo}
-            <span class="repo-chip" title={repo}>
-              <span class="rc-name">📁 {basename(repo)}</span>
+          {#each linkedEntries as entry (entry.path)}
+            <span
+              class="repo-chip"
+              class:paused={!entry.enabled}
+              title={entry.enabled
+                ? `${entry.path}\n点击标签可临时暂停该目录，点 × 移除`
+                : `${entry.path}\n当前已暂停，点击恢复参与检索`}
+            >
+              <button
+                type="button"
+                class="rc-toggle"
+                on:click={() => {
+                  toggleLinkedRepoForDoc($doc.path, entry.path);
+                  if (showFilePicker) void loadWorkspacePickerFiles();
+                }}
+              >
+                {entry.enabled ? "📁" : "⏸"} <span class="rc-name">{basename(entry.path)}</span>
+              </button>
               <button
                 type="button"
                 class="rc-del"
                 on:click={() => {
-                  removeLinkedRepoForDoc($doc.path, repo);
+                  removeLinkedRepoForDoc($doc.path, entry.path);
                   if (showFilePicker) void loadWorkspacePickerFiles();
                 }}
-                title="取消关联此源码目录"
+                title="取消关联此目录"
               >×</button>
             </span>
           {/each}
@@ -1351,9 +1483,24 @@
               }}
             >
               <div class="tm-head">
-                <span class="tm-dir" title={linkedRepos[0] ?? docDir($doc.path) ?? "未指定目录"}>
-                  工作目录：{basename(linkedRepos[0] ?? docDir($doc.path) ?? "") || "请先关联或选择目录"}
-                </span>
+                {#if linkedRepos.length + (docDir($doc.path) ? 1 : 0) > 1}
+                  <select
+                    class="tm-dir-sel"
+                    bind:value={selectedToolWorkDir}
+                    title="选择主工作目录，其余已启用关联目录将作为附加参考目录一并传入"
+                  >
+                    {#each linkedRepos as repo}
+                      <option value={repo}>主目录：{basename(repo)}</option>
+                    {/each}
+                    {#if docDir($doc.path) && !linkedRepos.includes(docDir($doc.path) ?? "")}
+                      <option value={docDir($doc.path)}>文档目录：{basename(docDir($doc.path) ?? "")}</option>
+                    {/if}
+                  </select>
+                {:else}
+                  <span class="tm-dir" title={selectedToolWorkDir || "未指定目录"}>
+                    工作目录：{basename(selectedToolWorkDir) || "请先关联或选择目录"}
+                  </span>
+                {/if}
                 <button
                   type="button"
                   class="tm-refresh"
@@ -1362,6 +1509,11 @@
                   title="重新检测已安装的编程工具"
                 >{codingToolsLoading ? "…" : "↻"}</button>
               </div>
+              {#if linkedRepos.filter((d) => d.replace(/\\/g, "/").toLowerCase() !== selectedToolWorkDir.replace(/\\/g, "/").toLowerCase()).length > 0}
+                <div class="tm-extra">
+                  📎 同时附加 {linkedRepos.filter((d) => d.replace(/\\/g, "/").toLowerCase() !== selectedToolWorkDir.replace(/\\/g, "/").toLowerCase()).length} 个关联目录作为上下文参考
+                </div>
+              {/if}
               <label
                 class="tm-safety"
                 class:unsafe={!codingToolReadOnly}
@@ -1454,6 +1606,27 @@
               </div>
             {/if}
             {#if !msg.streaming && msg.content}
+              {#if msg.sources?.length}
+                {@const showAll = Boolean(expandedSourcesMap[msg.id])}
+                {@const visibleSources = showAll ? msg.sources : msg.sources.slice(0, 4)}
+                <div class="msg-sources">
+                  <span class="ms-label">📎 参考：</span>
+                  {#each visibleSources as src}
+                    <span class="ms-tag" title={src}>{src}</span>
+                  {/each}
+                  {#if msg.sources.length > 4}
+                    <button
+                      type="button"
+                      class="ms-more"
+                      on:click={() =>
+                        (expandedSourcesMap = {
+                          ...expandedSourcesMap,
+                          [msg.id]: !showAll,
+                        })}
+                    >{showAll ? "收起" : `+${msg.sources.length - 4}`}</button>
+                  {/if}
+                </div>
+              {/if}
               <div class="msg-actions">
                 <button
                   type="button"
@@ -1502,6 +1675,24 @@
         </div>
       {/each}
     </div>
+
+    {#if extraFilePaths.length > 0}
+      <div class="attached-bar">
+        <span class="ab-label">已附加：</span>
+        {#each extraFilePaths as fp}
+          <span class="ab-chip" title={fp}>
+            <span class="ab-name">{CODE_ATTACHMENT_RE.test(fp) ? "📄" : "📝"} {basename(fp)}</span>
+            <button
+              type="button"
+              class="ab-del"
+              on:click={() => toggleExtraFile(fp)}
+              title="移除此附加文件"
+            >×</button>
+          </span>
+        {/each}
+        <button type="button" class="ab-clear" on:click={() => (extraFilePaths = [])}>清空</button>
+      </div>
+    {/if}
 
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <div
@@ -2167,20 +2358,193 @@
   .repo-chip {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
-    max-width: 170px;
+    gap: 2px;
+    max-width: 175px;
     height: 22px;
-    padding: 0 6px;
+    padding: 0 5px;
     border-radius: 4px;
     background: var(--accent-soft);
     border: 1px solid var(--border-soft);
     font-size: 11px;
     color: var(--fg);
   }
+  .repo-chip.paused {
+    background: var(--bg-soft);
+    border-style: dashed;
+    color: var(--fg-muted);
+    opacity: 0.78;
+  }
+  .repo-chip.paused .rc-name {
+    text-decoration: line-through;
+  }
+  .rc-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    color: inherit;
+    font-size: inherit;
+    cursor: pointer;
+  }
   .rc-name {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .recent-repo-wrap {
+    position: relative;
+  }
+  .repo-recent-btn {
+    height: 22px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+    color: var(--fg-soft);
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .repo-recent-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .recent-repo-menu {
+    position: absolute;
+    left: 0;
+    top: 25px;
+    width: 245px;
+    max-height: 220px;
+    overflow-y: auto;
+    padding: 4px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow);
+    z-index: 82;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .rr-title {
+    padding: 2px 6px 4px;
+    font-size: 10.5px;
+    color: var(--fg-muted);
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .rr-item {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    width: 100%;
+    padding: 4px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .rr-item:hover {
+    background: var(--accent-soft);
+  }
+  .rr-name {
+    font-size: 11.5px;
+    color: var(--fg);
+  }
+  .rr-path {
+    width: 100%;
+    font-size: 10px;
+    color: var(--fg-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tm-dir-sel {
+    flex: 1;
+    min-width: 0;
+    height: 22px;
+    padding: 0 4px;
+    border-radius: 4px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+    color: var(--fg);
+    font-size: 11px;
+  }
+  .tm-extra {
+    padding: 2px 6px;
+    font-size: 10.5px;
+    color: var(--fg-muted);
+  }
+  .msg-sources {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    margin-top: 0.35rem;
+  }
+  .ms-label {
+    font-size: 10.5px;
+    color: var(--fg-muted);
+  }
+  .ms-tag {
+    max-width: 160px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--bg-soft);
+    border: 1px solid var(--border-soft);
+    font-size: 10.5px;
+    color: var(--fg-soft);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ms-more {
+    font-size: 10.5px;
+    color: var(--accent);
+    cursor: pointer;
+    padding: 0 3px;
+  }
+  .attached-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 0.3rem 0.55rem 0.2rem;
+    border-top: 1px solid var(--border-soft);
+    background: var(--bg);
+  }
+  .ab-label {
+    font-size: 11px;
+    color: var(--fg-muted);
+  }
+  .ab-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    max-width: 155px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: var(--bg-soft);
+    border: 1px solid var(--border-soft);
+    font-size: 11px;
+    color: var(--fg-soft);
+  }
+  .ab-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ab-del {
+    color: var(--fg-muted);
+    cursor: pointer;
+    line-height: 1;
+  }
+  .ab-del:hover {
+    color: var(--danger);
+  }
+  .ab-clear {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--accent);
+    cursor: pointer;
   }
   .rc-del {
     color: var(--fg-muted);

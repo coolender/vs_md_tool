@@ -179,6 +179,7 @@ pub(crate) fn build_windows_ps1_script(
     tool_id: &str,
     exe_path: &str,
     work_dir: &str,
+    extra_dirs: &[String],
     prompt_file: Option<&str>,
     read_only: bool,
 ) -> String {
@@ -187,12 +188,17 @@ pub(crate) fn build_windows_ps1_script(
     } else {
         format!("VsMReader - {tool_id}")
     };
+    let banner = if extra_dirs.is_empty() {
+        format!("VsMReader -> {tool_id} ({work_dir})")
+    } else {
+        format!("VsMReader -> {tool_id} ({work_dir} +{} 关联目录)", extra_dirs.len())
+    };
     let mut lines = vec![
         "[Console]::InputEncoding = [System.Text.Encoding]::UTF8".to_string(),
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8".to_string(),
         format!("$Host.UI.RawUI.WindowTitle = {}", ps_single_quote(&title)),
         format!("Set-Location -LiteralPath {}", ps_single_quote(work_dir)),
-        format!("Write-Host {} -ForegroundColor Cyan", ps_single_quote(&format!("VsMReader -> {tool_id} ({work_dir})"))),
+        format!("Write-Host {} -ForegroundColor Cyan", ps_single_quote(&banner)),
     ];
     if read_only {
         lines.push(
@@ -212,31 +218,34 @@ pub(crate) fn build_windows_ps1_script(
 
     match tool_id {
         "claude" => {
-            let ro_flag = if read_only { "--permission-mode plan " } else { "" };
+            let mut flags = Vec::new();
+            if read_only {
+                flags.push("--permission-mode plan".to_string());
+            }
+            for d in extra_dirs {
+                flags.push(format!("--add-dir {}", ps_single_quote(d)));
+            }
+            let flag_str = if flags.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", flags.join(" "))
+            };
             if has_prompt {
                 lines.push(format!(
-                    "if ($prompt -and $prompt.Trim()) {{ & {exe_q} {ro_flag}$prompt }} else {{ & {exe_q}{} }}",
-                    if read_only { " --permission-mode plan" } else { "" }
+                    "if ($prompt -and $prompt.Trim()) {{ & {exe_q}{flag_str} $prompt }} else {{ & {exe_q}{flag_str} }}"
                 ));
             } else {
-                lines.push(format!(
-                    "& {exe_q}{}",
-                    if read_only { " --permission-mode plan" } else { "" }
-                ));
+                lines.push(format!("& {exe_q}{flag_str}"));
             }
         }
         "codex" => {
-            let ro_flag = if read_only { "--sandbox read-only " } else { "" };
+            let ro_flag = if read_only { " --sandbox read-only" } else { "" };
             if has_prompt {
                 lines.push(format!(
-                    "if ($prompt -and $prompt.Trim()) {{ & {exe_q} {ro_flag}$prompt }} else {{ & {exe_q}{} }}",
-                    if read_only { " --sandbox read-only" } else { "" }
+                    "if ($prompt -and $prompt.Trim()) {{ & {exe_q}{ro_flag} $prompt }} else {{ & {exe_q}{ro_flag} }}"
                 ));
             } else {
-                lines.push(format!(
-                    "& {exe_q}{}",
-                    if read_only { " --sandbox read-only" } else { "" }
-                ));
+                lines.push(format!("& {exe_q}{ro_flag}"));
             }
         }
         "gemini" => {
@@ -294,11 +303,12 @@ pub fn launch_coding_tool(
     prompt: String,
     doc_path: Option<String>,
     read_only: Option<bool>,
+    extra_dirs: Option<Vec<String>>,
 ) -> Result<String, String> {
     let ro = read_only.unwrap_or(true);
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        let _ = (tool_id, work_dir, prompt, doc_path, ro);
+        let _ = (tool_id, work_dir, prompt, doc_path, ro, extra_dirs);
         return Err("移动端不支持拉起本地编程工具".to_string());
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -311,6 +321,22 @@ pub fn launch_coding_tool(
         let dir_path = Path::new(&work_dir);
         if !dir_path.is_dir() {
             return Err(format!("工作目录不存在: {work_dir}"));
+        }
+
+        let norm_key = |p: &str| p.trim().replace('\\', "/").trim_end_matches('/').to_ascii_lowercase();
+        let primary_key = norm_key(&work_dir);
+        let mut seen_keys = std::collections::HashSet::new();
+        seen_keys.insert(primary_key);
+        let mut valid_extras: Vec<String> = Vec::new();
+        for d in extra_dirs.unwrap_or_default() {
+            let trimmed = d.trim();
+            if trimmed.is_empty() || !Path::new(trimmed).is_dir() {
+                continue;
+            }
+            let k = norm_key(trimmed);
+            if seen_keys.insert(k) {
+                valid_extras.push(trimmed.to_string());
+            }
         }
 
         let exe_path = find_executable_for_spec(spec)
@@ -336,6 +362,7 @@ pub fn launch_coding_tool(
                         spec.id,
                         &exe_str,
                         &work_dir,
+                        &valid_extras,
                         prompt_file_str.as_deref(),
                         ro,
                     );
@@ -388,6 +415,7 @@ pub fn launch_coding_tool(
                 }
                 "ide" => {
                     let mut ide_args = vec![work_dir.clone()];
+                    ide_args.extend(valid_extras.iter().cloned());
                     if let Some(dp) = doc_path.as_ref().filter(|p| Path::new(p).is_file()) {
                         ide_args.push(dp.clone());
                     }
@@ -437,6 +465,7 @@ pub fn launch_coding_tool(
             match spec.kind {
                 "ide" => {
                     let mut ide_args = vec![work_dir.clone()];
+                    ide_args.extend(valid_extras.iter().cloned());
                     if let Some(dp) = doc_path.as_ref().filter(|p| Path::new(p).is_file()) {
                         ide_args.push(dp.clone());
                     }
@@ -460,7 +489,18 @@ pub fn launch_coding_tool(
                 }
                 _ => {
                     let pf_arg = prompt_file_str.as_deref().unwrap_or("");
-                    let ro_claude = if ro { " --permission-mode plan" } else { "" };
+                    let mut claude_flags = Vec::new();
+                    if ro {
+                        claude_flags.push("--permission-mode plan".to_string());
+                    }
+                    for d in &valid_extras {
+                        claude_flags.push(format!("--add-dir {}", ps_single_quote(d)));
+                    }
+                    let ro_claude = if claude_flags.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", claude_flags.join(" "))
+                    };
                     let ro_codex = if ro { " --sandbox read-only" } else { "" };
                     let prompt_cmd = match spec.id {
                         "claude" => format!("{exe_str}{ro_claude} \"$(cat {pf_arg})\""),
@@ -515,43 +555,51 @@ mod tests {
     }
 
     #[test]
-    fn build_windows_ps1_script_handles_cli_variants_read_only_and_empty_prompt() {
+    fn build_windows_ps1_script_handles_cli_variants_read_only_and_multi_dirs() {
+        let extra = vec!["D:\\repo\\docs_dir".to_string()];
         let claude_ro = build_windows_ps1_script(
             "claude",
             "C:\\npm\\claude.cmd",
             "D:\\repo\\my_project",
+            &extra,
             Some("C:\\temp\\prompt.txt"),
             true,
         );
         assert!(claude_ro.contains("[READ-ONLY]"));
+        assert!(claude_ro.contains("+1 关联目录"));
         assert!(claude_ro.contains("Set-Location -LiteralPath 'D:\\repo\\my_project'"));
         assert!(claude_ro.contains("Get-Content -Raw -Encoding UTF8 -LiteralPath 'C:\\temp\\prompt.txt'"));
-        assert!(claude_ro.contains("& 'C:\\npm\\claude.cmd' --permission-mode plan $prompt"));
+        assert!(claude_ro.contains("& 'C:\\npm\\claude.cmd' --permission-mode plan --add-dir 'D:\\repo\\docs_dir' $prompt"));
 
         let claude_rw = build_windows_ps1_script(
             "claude",
             "C:\\npm\\claude.cmd",
             "D:\\repo\\my_project",
+            &[],
             Some("C:\\temp\\prompt.txt"),
             false,
         );
         assert!(!claude_rw.contains("[READ-ONLY]"));
         assert!(!claude_rw.contains("--permission-mode plan"));
+        assert!(!claude_rw.contains("--add-dir"));
         assert!(claude_rw.contains("& 'C:\\npm\\claude.cmd' $prompt"));
 
         let codex_ro = build_windows_ps1_script(
             "codex",
             "C:\\bin\\codex.cmd",
             "D:\\repo",
+            &extra,
             Some("C:\\temp\\prompt.txt"),
             true,
         );
         assert!(codex_ro.contains("& 'C:\\bin\\codex.cmd' --sandbox read-only $prompt"));
+        assert!(!codex_ro.contains("--add-dir"));
 
         let gemini = build_windows_ps1_script(
             "gemini",
             "C:\\npm\\gemini.cmd",
             "D:\\repo",
+            &[],
             Some("C:\\temp\\prompt.txt"),
             true,
         );
@@ -561,12 +609,13 @@ mod tests {
             "opencode",
             "C:\\bin\\opencode.exe",
             "D:\\repo",
+            &[],
             Some("C:\\temp\\prompt.txt"),
             true,
         );
         assert!(opencode.contains("& 'C:\\bin\\opencode.exe' --prompt $prompt"));
 
-        let no_prompt_rw = build_windows_ps1_script("codex", "C:\\bin\\codex.cmd", "D:\\repo", None, false);
+        let no_prompt_rw = build_windows_ps1_script("codex", "C:\\bin\\codex.cmd", "D:\\repo", &[], None, false);
         assert!(!no_prompt_rw.contains("Get-Content"));
         assert!(!no_prompt_rw.contains("--sandbox read-only"));
         assert!(no_prompt_rw.contains("& 'C:\\bin\\codex.cmd'"));
@@ -580,6 +629,7 @@ mod tests {
             String::new(),
             None,
             None,
+            None,
         )
         .unwrap_err();
         assert!(err_tool.contains("不支持的编程工具"));
@@ -590,6 +640,7 @@ mod tests {
             String::new(),
             None,
             Some(true),
+            None,
         )
         .unwrap_err();
         assert!(err_dir.contains("工作目录不存在"));

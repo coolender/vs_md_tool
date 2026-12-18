@@ -14,6 +14,7 @@ export async function launchCodingTool(
   prompt: string,
   docPath?: string | null,
   readOnly = true,
+  extraDirs: string[] = [],
 ): Promise<string> {
   if (!isTauri) {
     throw new Error("仅桌面端支持拉起本地编程工具");
@@ -25,6 +26,7 @@ export async function launchCodingTool(
     prompt,
     docPath: docPath ?? null,
     readOnly,
+    extraDirs,
   });
 }
 
@@ -32,6 +34,7 @@ export function buildCodingHandoffPrompt(opts: {
   docPath?: string | null;
   docName?: string;
   repoDir?: string | null;
+  extraDirs?: string[];
   selection?: string;
   question?: string;
   activeHeading?: string | null;
@@ -49,7 +52,13 @@ export function buildCodingHandoffPrompt(opts: {
     lines.push(`当前阅读章节：${opts.activeHeading.trim()}`);
   }
   if (opts.repoDir?.trim()) {
-    lines.push(`关联源代码库目录：${opts.repoDir.trim()}（${basename(opts.repoDir.trim())}）`);
+    lines.push(`主工作目录：${opts.repoDir.trim()}（${basename(opts.repoDir.trim())}）`);
+  }
+  if (opts.extraDirs && opts.extraDirs.length > 0) {
+    lines.push("其它关联参考目录（源码或资料，请一并参考）：");
+    for (const d of opts.extraDirs) {
+      if (d.trim()) lines.push(`- ${d.trim()}`);
+    }
   }
   if (opts.selection?.trim()) {
     const trimmed = opts.selection.trim().slice(0, 1800);

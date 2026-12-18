@@ -5,9 +5,11 @@ import type {
   AiActionDispatch,
   AiConfig,
   AiProfile,
+  AiScopeMode,
   AiShortcuts,
   ChatMessage,
   DiffProposal,
+  LinkedDirEntry,
   SelectionPopoverMode,
   XRayItem,
 } from "./types.ts";
@@ -56,6 +58,8 @@ const DEFAULTS: AiConfig = {
   ],
   shortcuts: { ...DEFAULT_AI_SHORTCUTS },
   linkedRepos: {},
+  recentLinkedDirs: [],
+  defaultScopeMode: "single",
   codingToolReadOnly: true,
 };
 
@@ -102,6 +106,13 @@ function mergeConfig(raw: Partial<AiConfig> | null | undefined): AiConfig {
       raw?.linkedRepos && typeof raw.linkedRepos === "object" && !Array.isArray(raw.linkedRepos)
         ? raw.linkedRepos
         : {},
+    recentLinkedDirs: Array.isArray(raw?.recentLinkedDirs)
+      ? raw!.recentLinkedDirs.filter((x): x is string => typeof x === "string" && x.trim().length > 0).slice(0, 10)
+      : [],
+    defaultScopeMode:
+      raw?.defaultScopeMode === "tabs" || raw?.defaultScopeMode === "folder"
+        ? raw.defaultScopeMode
+        : ("single" satisfies AiScopeMode),
     codingToolReadOnly: raw?.codingToolReadOnly ?? true,
   };
 }
@@ -354,10 +365,38 @@ export function repoScopeKey(docPath: string | null): string {
   return norm.slice(0, idx).toLowerCase();
 }
 
-export function getLinkedReposForDoc(cfg: AiConfig, docPath: string | null): string[] {
+export function getLinkedDirEntriesForDoc(
+  cfg: AiConfig,
+  docPath: string | null,
+): LinkedDirEntry[] {
   const key = repoScopeKey(docPath);
-  const list = cfg.linkedRepos?.[key];
-  return Array.isArray(list) ? list : [];
+  const rawList = cfg.linkedRepos?.[key];
+  if (!Array.isArray(rawList)) return [];
+  const out: LinkedDirEntry[] = [];
+  const seen = new Set<string>();
+  for (const item of rawList) {
+    const pathVal =
+      typeof item === "string"
+        ? normalizeDirPath(item)
+        : item && typeof item.path === "string"
+          ? normalizeDirPath(item.path)
+          : "";
+    if (!pathVal) continue;
+    const norm = pathVal.replace(/\\/g, "/").toLowerCase();
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    out.push({
+      path: pathVal,
+      enabled: typeof item === "string" ? true : item.enabled !== false,
+    });
+  }
+  return out;
+}
+
+export function getLinkedReposForDoc(cfg: AiConfig, docPath: string | null): string[] {
+  return getLinkedDirEntriesForDoc(cfg, docPath)
+    .filter((e) => e.enabled)
+    .map((e) => e.path);
 }
 
 export function addLinkedRepoForDoc(docPath: string | null, repoDir: string): void {
@@ -367,11 +406,37 @@ export function addLinkedRepoForDoc(docPath: string | null, repoDir: string): vo
   const cleanLower = clean.replace(/\\/g, "/").toLowerCase();
   aiConfig.update((c) => {
     const map = { ...(c.linkedRepos ?? {}) };
-    const existing = Array.isArray(map[key]) ? map[key] : [];
-    if (existing.some((x) => x.replace(/\\/g, "/").toLowerCase() === cleanLower)) {
-      return c;
-    }
-    map[key] = [...existing, clean];
+    const entries = getLinkedDirEntriesForDoc(c, docPath);
+    const existingIdx = entries.findIndex(
+      (x) => x.path.replace(/\\/g, "/").toLowerCase() === cleanLower,
+    );
+    const nextEntries =
+      existingIdx >= 0
+        ? entries.map((x, i) => (i === existingIdx ? { ...x, enabled: true } : x))
+        : [...entries, { path: clean, enabled: true }];
+    map[key] = nextEntries;
+
+    const prevRecent = Array.isArray(c.recentLinkedDirs) ? c.recentLinkedDirs : [];
+    const nextRecent = [
+      clean,
+      ...prevRecent.filter((x) => x.replace(/\\/g, "/").toLowerCase() !== cleanLower),
+    ].slice(0, 10);
+
+    return mergeConfig({ ...c, linkedRepos: map, recentLinkedDirs: nextRecent });
+  });
+}
+
+export function toggleLinkedRepoForDoc(docPath: string | null, repoDir: string): void {
+  const key = repoScopeKey(docPath);
+  const targetLower = normalizeDirPath(repoDir).replace(/\\/g, "/").toLowerCase();
+  aiConfig.update((c) => {
+    const map = { ...(c.linkedRepos ?? {}) };
+    const entries = getLinkedDirEntriesForDoc(c, docPath);
+    map[key] = entries.map((x) =>
+      x.path.replace(/\\/g, "/").toLowerCase() === targetLower
+        ? { ...x, enabled: !x.enabled }
+        : x,
+    );
     return mergeConfig({ ...c, linkedRepos: map });
   });
 }
@@ -381,8 +446,10 @@ export function removeLinkedRepoForDoc(docPath: string | null, repoDir: string):
   const targetLower = normalizeDirPath(repoDir).replace(/\\/g, "/").toLowerCase();
   aiConfig.update((c) => {
     const map = { ...(c.linkedRepos ?? {}) };
-    const existing = Array.isArray(map[key]) ? map[key] : [];
-    const next = existing.filter((x) => x.replace(/\\/g, "/").toLowerCase() !== targetLower);
+    const entries = getLinkedDirEntriesForDoc(c, docPath);
+    const next = entries.filter(
+      (x) => x.path.replace(/\\/g, "/").toLowerCase() !== targetLower,
+    );
     if (next.length > 0) map[key] = next;
     else delete map[key];
     return mergeConfig({ ...c, linkedRepos: map });

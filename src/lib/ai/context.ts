@@ -233,13 +233,20 @@ export function extractCodeReferences(text: string): {
   };
 }
 
-/** 从文档/提问中抽取文件名与代码符号，并在关联源码库（或相邻目录）检索真实源码实现 */
-export async function gatherRepoCodeContext(
+export interface ContextWithSources {
+  text: string;
+  sources: string[];
+}
+
+/** 从文档/提问中抽取文件名与代码符号，并在关联目录检索真实源码实现（同时返回命中的来源文件标签） */
+export async function gatherRepoCodeContextWithSources(
   docPath: string | null,
   targetText: string,
   extraRoots: string[] = [],
-): Promise<string> {
-  if (!isTauri || (!docPath && extraRoots.length === 0)) return "";
+): Promise<ContextWithSources> {
+  if (!isTauri || (!docPath && extraRoots.length === 0)) {
+    return { text: "", sources: [] };
+  }
   const { invoke } = await import("@tauri-apps/api/core");
 
   const rootMap = new Map<string, string>();
@@ -264,10 +271,12 @@ export async function gatherRepoCodeContext(
   }
 
   const roots = Array.from(rootMap.values());
-  if (roots.length === 0) return "";
+  if (roots.length === 0) return { text: "", sources: [] };
 
   const { fileHints, symbols } = extractCodeReferences(targetText);
-  if (fileHints.length === 0 && symbols.length === 0) return "";
+  if (fileHints.length === 0 && symbols.length === 0) {
+    return { text: "", sources: [] };
+  }
 
   interface WorkspaceFile {
     path: string;
@@ -285,16 +294,22 @@ export async function gatherRepoCodeContext(
   }
 
   const snippetBlocks: string[] = [];
+  const sourceList: string[] = [];
+  const sourceSeen = new Set<string>();
   let totalChars = 0;
   const maxTotalChars = 11000;
   const maxBlocks = 8;
   const wholeFilesRead = new Set<string>();
   const seenRanges = new Set<string>();
 
-  const appendBlock = (block: string): boolean => {
+  const appendBlock = (block: string, sourceLabel: string): boolean => {
     if (snippetBlocks.length >= maxBlocks || totalChars >= maxTotalChars) return false;
     snippetBlocks.push(block);
     totalChars += block.length;
+    if (sourceLabel && !sourceSeen.has(sourceLabel)) {
+      sourceSeen.add(sourceLabel);
+      sourceList.push(sourceLabel);
+    }
     return true;
   };
 
@@ -330,8 +345,10 @@ export async function gatherRepoCodeContext(
       }).catch(() => "");
       if (codeText) {
         wholeFilesRead.add(normPath);
+        const rootName = basename(root);
         appendBlock(
-          `### [${basename(root)}] ${f.rel_path} (源码文件)\n\`\`\`\n${codeText}\n\`\`\``,
+          `### [${rootName}] ${f.rel_path} (源码文件)\n\`\`\`\n${codeText}\n\`\`\``,
+          `[${rootName}] ${f.rel_path}`,
         );
       }
       if (snippetBlocks.length >= 4 || totalChars >= maxTotalChars) break;
@@ -367,8 +384,10 @@ export async function gatherRepoCodeContext(
           endLine: end,
         }).catch(() => "");
         if (codeText) {
+          const rootName = basename(root);
           appendBlock(
-            `### [${basename(root)}] ${h.rel_path} (命中 \`${term}\` @ L${h.line})\n\`\`\`\n${codeText}\n\`\`\``,
+            `### [${rootName}] ${h.rel_path} (命中 \`${term}\` @ L${h.line})\n\`\`\`\n${codeText}\n\`\`\``,
+            `[${rootName}] ${h.rel_path}`,
           );
         }
         if (snippetBlocks.length >= maxBlocks || totalChars >= maxTotalChars) break;
@@ -377,7 +396,85 @@ export async function gatherRepoCodeContext(
     }
   }
 
-  return snippetBlocks.join("\n\n");
+  return { text: snippetBlocks.join("\n\n"), sources: sourceList };
+}
+
+export async function gatherRepoCodeContext(
+  docPath: string | null,
+  targetText: string,
+  extraRoots: string[] = [],
+): Promise<string> {
+  const res = await gatherRepoCodeContextWithSources(docPath, targetText, extraRoots);
+  return res.text;
+}
+
+/** 扫描所有关联目录内的 Markdown/文本资料文档并执行 BM25 相关章节召回 */
+export async function gatherLinkedDocsContext(
+  query: string,
+  linkedDirs: string[],
+  excludePaths: string[] = [],
+): Promise<ContextWithSources> {
+  if (!isTauri || linkedDirs.length === 0) return { text: "", sources: [] };
+  const { invoke } = await import("@tauri-apps/api/core");
+
+  interface WorkspaceFile {
+    path: string;
+    rel_path: string;
+    title: string;
+    size: number;
+    is_code: boolean;
+  }
+
+  const excluded = new Set(
+    excludePaths
+      .filter((p) => Boolean(p && p.trim()))
+      .map((p) => p.replace(/\\/g, "/").toLowerCase()),
+  );
+
+  const candidates: DocCandidate[] = [];
+  for (const dir of linkedDirs) {
+    if (candidates.length >= 30) break;
+    const files = await invoke<WorkspaceFile[]>("list_workspace_files", {
+      dir,
+      includeCode: false,
+      maxFiles: 60,
+    }).catch(() => []);
+    const dirName = basename(dir);
+    for (const f of files) {
+      if (candidates.length >= 30) break;
+      const norm = f.path.replace(/\\/g, "/").toLowerCase();
+      if (excluded.has(norm)) continue;
+      excluded.add(norm);
+      try {
+        const content = await readTextFile(f.path);
+        candidates.push({
+          path: f.path,
+          relPath: `[${dirName}] ${f.rel_path}`,
+          content,
+        });
+      } catch {
+        /* skip */
+      }
+    }
+  }
+
+  if (candidates.length === 0) return { text: "", sources: [] };
+  const retrieved = retrieveMultiDocContext(query, candidates, 5);
+  if (!retrieved) return { text: "", sources: [] };
+
+  const sources: string[] = [];
+  const seen = new Set<string>();
+  const re = /^\[来源:\s*([^\n|#]+)/gm;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(retrieved)) !== null) {
+    const label = m[1].trim();
+    if (label && !seen.has(label)) {
+      seen.add(label);
+      sources.push(label);
+    }
+  }
+
+  return { text: retrieved, sources: sources.slice(0, 5) };
 }
 
 /** 扫描当前文档所在目录的全部 Markdown 文件并巡检断链 */
