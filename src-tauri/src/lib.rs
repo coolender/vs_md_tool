@@ -1,5 +1,8 @@
+mod ai;
 mod assoc;
 mod commands;
+mod search;
+mod tools;
 
 // Emitter 提供 emit() 方法，桌面（single-instance 回调）与移动端
 // （RunEvent::Opened 转发 intent URL）都需要。所有平台统一引入。
@@ -56,6 +59,7 @@ pub fn run() {
             app.manage(commands::AppState { portable });
             app.manage(commands::PendingFile::default());
             app.manage(commands::PendingIntents::default());
+            app.manage(ai::AiStreamState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -78,6 +82,16 @@ pub fn run() {
             assoc::register_md_association,
             assoc::is_md_association_registered,
             assoc::unregister_md_association,
+            ai::ai_chat_stream,
+            ai::ai_cancel_stream,
+            ai::ai_chat_complete,
+            ai::detect_cc_switch_configs,
+            search::search_in_dir,
+            search::list_workspace_files,
+            search::read_file_lines,
+            search::find_backlinks,
+            tools::detect_coding_tools,
+            tools::launch_coding_tool,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

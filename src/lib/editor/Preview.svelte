@@ -1,10 +1,36 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
-  import { renderTo } from "../markdown/render.ts";
-  import { extractOutline } from "../markdown/parser.ts";
-  import { outline, activeHeadingId } from "../stores/outline.ts";
-  import { doc } from "../stores/doc.ts";
-  import { debounce } from "../utils.ts";
+  import { get } from "svelte/store";
+  import { renderTo, resetMermaidTheme } from "../markdown/render.ts";
+  import { activeHeadingId, saveActiveHeading } from "../stores/outline.ts";
+  import { doc, tabs, setContent, openFileInTab, switchTab, findTabByPath, samePath } from "../stores/doc.ts";
+  import { pushRecent } from "../stores/recent.ts";
+  import { scheduleAutoSave } from "../stores/fileWatch.ts";
+  import { recordNav } from "../stores/navHistory.ts";
+  import { resolvedTheme } from "../theme/theme.ts";
+  import { isTauri, readTextFile } from "../tauri/fs.ts";
+  import { tr } from "../i18n/index.ts";
+  import Lightbox, { type LightboxItem } from "../components/Lightbox.svelte";
+  import PreviewFind from "./PreviewFind.svelte";
+  import { aiConfig, aiPanelOpen, activeXRay, getActiveProfile } from "../ai/store.ts";
+  import { completeAiChat, stripCodeFence } from "../ai/client.ts";
+  import { buildMermaidFixPrompt, buildMermaidEditPrompt } from "../ai/presets.ts";
+  import {
+    currentAnnotations,
+    loadAnnotationsForPath,
+    addSidecarAnnotation,
+    applyReadingOverlays,
+    clearReadingOverlays,
+    solidifyXRayToMarkdown,
+  } from "../ai/annotations.ts";
+  import {
+    basename,
+    debounce,
+    slugify,
+    parseLocalHref,
+    resolveLocalPath,
+    safeDecodeURIComponent,
+  } from "../utils.ts";
 
   // props
   export let source: string;
@@ -16,12 +42,30 @@
   let scrollEl: HTMLElement;
   let io: IntersectionObserver | null = null;
 
+  let findOpen = false;
+  let findRef: PreviewFind;
+  let lightboxItem: LightboxItem | null = null;
+
   // 预览滚动位置缓存：模块级 Map，跨组件生命周期保留，
   // 切标签后回到原标签时恢复阅读位置（与编辑器滚动独立）。
   const previewScrollTops = new Map<string, number>();
   let lastTabId = tabId;
-  // 切入新标签后待恢复的滚动位置（渲染完成后应用）
+  let lastMode = mode;
+  let lastResolvedTheme = $resolvedTheme;
+  let lastDocPathForAnn: string | null | undefined = undefined;
+  let mermaidFixing = false;
+  // 切入新标签后待恢复的滚动位置 / 锚点（渲染完成后应用）
   let pendingRestore: number | null = null;
+  let pendingAnchor: string | null = null;
+
+  export function openFind() {
+    findOpen = true;
+    void findRef?.focusInput?.();
+  }
+
+  export function getContainer(): HTMLElement | null {
+    return container ?? null;
+  }
 
   /** 从文档路径取所在目录（用于相对路径图片解析） */
   function docDir(path: string | null): string | null {
@@ -29,7 +73,7 @@
     const slash = path.lastIndexOf("/");
     const back = path.lastIndexOf("\\");
     const i = Math.max(slash, back);
-    return i > 0 ? path.slice(0, i) : null;
+    return i > 0 ? path.slice(0, i) : i === 0 && path.startsWith("/") ? "/" : null;
   }
 
   const schedule = debounce(async (src: string) => {
@@ -48,11 +92,51 @@
       pre.textContent = `渲染失败: ${String(e)}`;
       container.appendChild(pre);
     }
-    outline.set(extractOutline(src));
-    // 渲染后重新挂载标题观察器
-    setupHeadingObserver();
-    // 若有待恢复的滚动位置，渲染完成后应用
-    if (pendingRestore != null && scrollEl) {
+    if (t !== token) return;
+
+    // 同步翻译代码块工具条文案
+    container.querySelectorAll<HTMLButtonElement>(".code-copy-btn").forEach((btn) => {
+      if (!btn.dataset.copied) {
+        btn.textContent = tr("code.copy");
+        btn.title = tr("code.copy");
+      }
+    });
+    container.querySelectorAll<HTMLButtonElement>(".code-wrap-btn").forEach((btn) => {
+      btn.title = tr("code.wrap");
+    });
+
+    // 仅阅读模式下由预览区监听标题滚动更新大纲高亮；编辑/分栏模式由编辑器主导，避免竞态覆盖
+    if (mode === "read") {
+      setupHeadingObserver();
+    } else {
+      io?.disconnect();
+      io = null;
+    }
+
+    if (findOpen) {
+      findRef?.refresh?.();
+    }
+
+    if ($aiConfig.enabled) {
+      applyReadingOverlays(
+        container,
+        $aiConfig.sidecarAnnotations ? $currentAnnotations : [],
+        $activeXRay,
+        () => aiPanelOpen.set(true),
+      );
+    } else {
+      clearReadingOverlays(container);
+    }
+
+    // 若有待跳转锚点，优先滚动到锚点；否则恢复保存的滚动位置
+    if (pendingAnchor) {
+      const anchor = pendingAnchor;
+      pendingAnchor = null;
+      pendingRestore = null;
+      requestAnimationFrame(() => {
+        void scrollToId(anchor);
+      });
+    } else if (pendingRestore != null && scrollEl) {
       const s = pendingRestore;
       pendingRestore = null;
       // 下一帧应用，确保 DOM 已布局
@@ -62,26 +146,70 @@
     }
   }, 180);
 
-  // 源码变化 -> 重新渲染
-  $: if (container && source !== undefined) schedule(source);
+  // 源码或标签变化 -> 重新渲染并处理滚动/锚点恢复
+  $: if (container && source !== undefined) {
+    void tabId;
+    schedule(source);
+  }
 
-  // 切标签：存出旧标签滚动位置，新标签渲染后恢复
+  // 主题变化（含系统主题跟随）-> 重置 Mermaid 主题并重新渲染 Shiki/Mermaid
+  $: if (container && $resolvedTheme !== lastResolvedTheme) {
+    lastResolvedTheme = $resolvedTheme;
+    void resetMermaidTheme().then(() => schedule(source));
+  }
+
+  // 加载当前文档无侵入伴生批注（仅启用 AI 时）
+  $: if ($aiConfig.enabled && $doc.path !== lastDocPathForAnn) {
+    lastDocPathForAnn = $doc.path;
+    void loadAnnotationsForPath($doc.path);
+  }
+
+  // 批注或 X 光高亮变化时实时更新叠加层
+  $: if (container) {
+    if ($aiConfig.enabled) {
+      applyReadingOverlays(
+        container,
+        $aiConfig.sidecarAnnotations ? $currentAnnotations : [],
+        $activeXRay,
+        () => aiPanelOpen.set(true),
+      );
+    } else {
+      clearReadingOverlays(container);
+    }
+  }
+
+  // 切标签：存出旧标签滚动位置，新标签渲染后恢复（未访问过的新标签归零）
   $: if (scrollEl && tabId !== lastTabId) {
     if (lastTabId) previewScrollTops.set(lastTabId, scrollEl.scrollTop);
     lastTabId = tabId;
-    pendingRestore = previewScrollTops.get(tabId) ?? null;
+    pendingRestore = pendingAnchor ? null : (previewScrollTops.get(tabId) ?? 0);
+  }
+
+  // 模式切换：仅阅读模式启用 IntersectionObserver
+  $: if (container && scrollEl && mode !== lastMode) {
+    lastMode = mode;
+    if (mode === "read") {
+      setupHeadingObserver();
+    } else {
+      io?.disconnect();
+      io = null;
+    }
   }
 
   /**
    * 用 IntersectionObserver 监听预览区内标题元素，找出当前视口内最靠上的标题，
    * 更新 activeHeadingId 供侧栏大纲高亮联动。
-   * 阅读模式下以预览滚动容器为 root；分栏模式下预览列自身滚动。
    */
   function setupHeadingObserver() {
-    if (!scrollEl || !container) return;
+    if (!scrollEl || !container || mode !== "read") {
+      io?.disconnect();
+      io = null;
+      return;
+    }
     io?.disconnect();
     io = new IntersectionObserver(
       (entries) => {
+        if (mode !== "read") return;
         // 收集所有"在视口内"的标题，取最靠上的
         const visible: { id: string; top: number }[] = [];
         const rootTop = scrollEl.getBoundingClientRect().top;
@@ -93,6 +221,7 @@
         if (visible.length > 0) {
           visible.sort((a, b) => a.top - b.top);
           activeHeadingId.set(visible[0].id);
+          saveActiveHeading(tabId, visible[0].id);
         }
       },
       {
@@ -111,38 +240,473 @@
   /** 点击大纲/锚点跳转：滚动到对应 id */
   export async function scrollToId(id: string) {
     if (!container) return;
-    const el = container.querySelector(`#${CSS.escape(id)}`) as HTMLElement | null;
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    let el = container.querySelector(`#${CSS.escape(id)}`) as HTMLElement | null;
+    if (!el) {
+      const slug = slugify(id);
+      if (slug) el = container.querySelector(`#${CSS.escape(slug)}`) as HTMLElement | null;
+    }
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (el.id) {
+        activeHeadingId.set(el.id);
+        saveActiveHeading(tabId, el.id);
+      }
+    }
+  }
+
+  /** 按 0-based 源码行号滚动到预览区最接近的元素 */
+  export function scrollToLine(line0: number) {
+    if (!container) return;
+    const anchors = container.querySelectorAll<HTMLElement>("[data-line]");
+    let targetEl: HTMLElement | null = null;
+    for (let i = 0; i < anchors.length; i++) {
+      const ln = Number(anchors[i].getAttribute("data-line"));
+      if (Number.isFinite(ln) && ln <= line0) {
+        targetEl = anchors[i];
+      } else if (Number.isFinite(ln) && ln > line0) {
+        break;
+      }
+    }
+    if (!targetEl && anchors.length > 0) targetEl = anchors[0];
+    targetEl?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  async function replaceMermaidBlock(lineAttr: string | null, newCode: string) {
+    const startLine = lineAttr != null ? Number(lineAttr) : -1;
+    const lines = $doc.content.split(/\r?\n/);
+    const eol = $doc.content.includes("\r\n") ? "\r\n" : "\n";
+    let openIdx = -1;
+    if (startLine >= 0 && startLine < lines.length && /```\s*mermaid/i.test(lines[startLine])) {
+      openIdx = startLine;
+    } else {
+      openIdx = lines.findIndex((l) => /^\s*```\s*mermaid/i.test(l));
+    }
+    if (openIdx < 0) return;
+    let closeIdx = -1;
+    for (let i = openIdx + 1; i < lines.length; i++) {
+      if (/^\s*```\s*$/.test(lines[i])) {
+        closeIdx = i;
+        break;
+      }
+    }
+    if (closeIdx < 0) return;
+    const nextLines = [...lines.slice(0, openIdx + 1), newCode, ...lines.slice(closeIdx)];
+    setContent(nextLines.join(eol));
+    scheduleAutoSave(tabId);
+  }
+
+  async function handleMermaidFix(box: HTMLElement) {
+    if (mermaidFixing || !$aiConfig.enabled) return;
+    const broken = box.getAttribute("data-source") ?? "";
+    const errMsg = box.getAttribute("data-error") ?? "Syntax error";
+    const lineAttr = box.getAttribute("data-line");
+    if (!broken.trim()) return;
+    mermaidFixing = true;
+    try {
+      const fixed = await completeAiChat({
+        profile: getActiveProfile($aiConfig),
+        proxyUrl: $aiConfig.proxyUrl,
+        messages: [{ role: "user", content: buildMermaidFixPrompt(broken, errMsg) }],
+        temperature: 0.1,
+      });
+      await replaceMermaidBlock(lineAttr, stripCodeFence(fixed));
+    } catch (e) {
+      alert(`AI 修复 Mermaid 失败: ${String(e instanceof Error ? e.message : e)}`);
+    } finally {
+      mermaidFixing = false;
+    }
+  }
+
+  async function handleMermaidEdit(box: HTMLElement) {
+    if (mermaidFixing || !$aiConfig.enabled) return;
+    const curCode = box.getAttribute("data-source") ?? "";
+    const lineAttr = box.getAttribute("data-line");
+    const instruction = window.prompt("请输入你想对这张 Mermaid 图表做的修改（如：在 API 和 DB 之间加一层 Redis 缓存）：");
+    if (!instruction?.trim()) return;
+    mermaidFixing = true;
+    try {
+      const updated = await completeAiChat({
+        profile: getActiveProfile($aiConfig),
+        proxyUrl: $aiConfig.proxyUrl,
+        messages: [{ role: "user", content: buildMermaidEditPrompt(curCode, instruction.trim()) }],
+        temperature: 0.2,
+      });
+      await replaceMermaidBlock(lineAttr, stripCodeFence(updated));
+    } catch (e) {
+      alert(`AI 改图失败: ${String(e instanceof Error ? e.message : e)}`);
+    } finally {
+      mermaidFixing = false;
+    }
+  }
+
+  async function saveXRayToSidecar() {
+    if (!$doc.path) {
+      alert("请先保存文档后再存入无侵入伴生批注。");
+      return;
+    }
+    const items = $activeXRay;
+    for (const x of items) {
+      const color = x.category === "definition" ? "blue" : x.category === "pitfall" ? "red" : "yellow";
+      await addSidecarAnnotation($doc.path, {
+        quote: x.quote,
+        color,
+        note: x.note,
+        kind: "ai",
+      });
+    }
+    activeXRay.set([]);
+    aiPanelOpen.set(true);
+  }
+
+  function solidifyXRay() {
+    const updated = solidifyXRayToMarkdown($doc.content, $activeXRay);
+    if (updated !== $doc.content) {
+      setContent(updated);
+      scheduleAutoSave(tabId);
+    }
+    activeXRay.set([]);
+  }
+
+  async function copyText(text: string): Promise<boolean> {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      /* fallback below */
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  function handleTaskToggle(cb: HTMLInputElement) {
+    const li = cb.closest("li");
+    const lineAttr = li?.getAttribute("data-line");
+    if (lineAttr == null) return;
+    const baseLine = Number(lineAttr);
+    if (!Number.isFinite(baseLine)) return;
+
+    const lines = $doc.content.split(/\r?\n/);
+    const eol = $doc.content.includes("\r\n") ? "\r\n" : "\n";
+    const taskRe = /^(\s*(?:[-*+]|\d+\.)\s+\[)([ xX])(\])/;
+
+    // 从 data-line 起找最近的任务项（支持 li 内与嵌套匹配）
+    for (let offset = 0; offset <= 2; offset++) {
+      const idx = baseLine + offset;
+      if (idx < 0 || idx >= lines.length) continue;
+      if (taskRe.test(lines[idx])) {
+        const mark = cb.checked ? "x" : " ";
+        lines[idx] = lines[idx].replace(taskRe, `$1${mark}$3`);
+        setContent(lines.join(eol));
+        scheduleAutoSave(tabId);
+        return;
+      }
+    }
   }
 
   /**
-   * 拦截预览区内 <a> 的点击：
-   * - 外部链接（http/https/mailto）→ 用系统默认浏览器打开（不在应用内导航）
-   * - 锚点链接（#xxx）→ 滚动到预览内对应标题
-   * 阻止默认行为，避免 WebView 内跳转导致白屏或异常。
+   * 拦截预览区内交互元素点击：
+   * - 代码块复制/折行按钮
+   * - 任务列表 checkbox 勾选回写源码
+   * - <a> 链接（外部链接 / 页内锚点 / 本地相对路径文件）
+   * - 图片 / Mermaid 图表放大灯箱
    */
-  function handleLinkClick(e: MouseEvent) {
-    const a = (e.target as HTMLElement)?.closest("a");
-    if (!a) return;
-    const href = a.getAttribute("href") ?? "";
-    if (!href) {
+  function handlePreviewClick(e: MouseEvent) {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+
+    const fixBtn = target.closest(".mermaid-fix-btn") as HTMLButtonElement | null;
+    if (fixBtn) {
       e.preventDefault();
+      const box = fixBtn.closest(".mermaid-error, .mermaid") as HTMLElement | null;
+      if (box) void handleMermaidFix(box);
       return;
     }
+
+    const editBtn = target.closest(".mermaid-ai-edit-btn") as HTMLButtonElement | null;
+    if (editBtn) {
+      e.preventDefault();
+      const box = editBtn.closest(".mermaid") as HTMLElement | null;
+      if (box) void handleMermaidEdit(box);
+      return;
+    }
+
+    const copyBtn = target.closest(".code-copy-btn") as HTMLButtonElement | null;
+    if (copyBtn) {
+      e.preventDefault();
+      const block = copyBtn.closest(".code-block");
+      const code = block?.querySelector("pre code, pre")?.textContent ?? "";
+      void copyText(code).then((ok) => {
+        if (!ok) return;
+        copyBtn.dataset.copied = "1";
+        copyBtn.textContent = `✓ ${tr("code.copied")}`;
+        setTimeout(() => {
+          delete copyBtn.dataset.copied;
+          copyBtn.textContent = tr("code.copy");
+        }, 1500);
+      });
+      return;
+    }
+
+    const wrapBtn = target.closest(".code-wrap-btn") as HTMLButtonElement | null;
+    if (wrapBtn) {
+      e.preventDefault();
+      const block = wrapBtn.closest(".code-block");
+      if (block) {
+        const wrapped = block.classList.toggle("wrapped");
+        wrapBtn.classList.toggle("active", wrapped);
+      }
+      return;
+    }
+
+    if (
+      target instanceof HTMLInputElement &&
+      target.type === "checkbox" &&
+      target.classList.contains("task-list-item-checkbox")
+    ) {
+      handleTaskToggle(target);
+      return;
+    }
+
+    const a = target.closest("a");
+    if (a) {
+      handleLinkClick(e, a);
+      return;
+    }
+
+    const img = target.closest("img") as HTMLImageElement | null;
+    if (img && !img.closest("a") && img.src) {
+      lightboxItem = { kind: "image", src: img.src, alt: img.alt ?? "" };
+      return;
+    }
+
+    const mermaidBox = target.closest(".mermaid");
+    const svg = mermaidBox?.querySelector("svg");
+    if (svg) {
+      lightboxItem = { kind: "svg", svgHtml: svg.outerHTML };
+    }
+  }
+
+  function handleLinkClick(e: MouseEvent, a: HTMLAnchorElement) {
+    e.preventDefault();
+
+    if (a.classList.contains("wiki-link")) {
+      const target = (a.getAttribute("data-wiki-target") ?? "").trim();
+      const anchor = (a.getAttribute("data-wiki-anchor") ?? "").trim();
+      void openWikiLink(target, anchor);
+      return;
+    }
+
+    const href = (a.getAttribute("href") ?? "").trim();
+    if (!href) return;
+
     // 锚点：页内滚动
     if (href.startsWith("#")) {
-      e.preventDefault();
-      const id = decodeURIComponent(href.slice(1));
-      const el = container.querySelector(`#${CSS.escape(id)}`) as HTMLElement | null;
-      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      recordNav({ tabId, path: $doc.path, headingId: get(activeHeadingId) });
+      const id = safeDecodeURIComponent(href.slice(1));
+      void scrollToId(id);
       return;
     }
+
     // 外部链接：交给 Tauri shell 打开；浏览器环境用新标签
     if (/^(https?:|mailto:|tel:|ftp:)/i.test(href)) {
-      e.preventDefault();
-      openExternal(href);
+      void openExternal(href);
+      return;
     }
-    // 相对路径等不处理（避免在 WebView 内导航）
+
+    // 其他未知协议（如 javascript:, data: 等）直接忽略，避免 WebView 导航
+    if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !/^file:/i.test(href) && !/^[A-Za-z]:[\\/]/.test(href)) {
+      return;
+    }
+
+    void openLocalLink(href);
+  }
+
+  function handleAuxClick(e: MouseEvent) {
+    const a = (e.target as HTMLElement)?.closest("a") as HTMLAnchorElement | null;
+    if (e.button === 1 && a) {
+      handleLinkClick(e, a);
+    }
+  }
+
+  async function openLocalLink(href: string) {
+    const { path: rawPath, anchor } = parseLocalHref(href);
+    const resolved = resolveLocalPath($doc.path, rawPath);
+    if (!resolved) {
+      alert(tr("dialog.relativeLinkUnsaved"));
+      return;
+    }
+
+    // 跳转前记录来源位置，支持 Alt+← 返回
+    recordNav({ tabId, path: $doc.path, headingId: get(activeHeadingId) });
+
+    // 指向当前文档自身（如 self.md#section）：不重读磁盘，直接页内跳转
+    if ($doc.path && samePath($doc.path, resolved)) {
+      if (anchor) void scrollToId(anchor);
+      return;
+    }
+
+    // 目标文件已在其他标签打开 → 直接切到该标签（保留所有已打开标签）
+    const existing = findTabByPath(resolved);
+    if (existing) {
+      if (anchor) pendingAnchor = anchor;
+      switchTab(existing.id);
+      return;
+    }
+
+    if (!isTauri) {
+      alert(tr("dialog.localLinkDesktopOnly"));
+      return;
+    }
+
+    const sep = resolved.includes("\\") ? "\\" : "/";
+    const name = basename(resolved);
+    let candidates: string[];
+    if (/\.(md|markdown|mdx|txt)$/i.test(resolved)) {
+      candidates = [resolved];
+    } else if (/[\\/]$/.test(rawPath)) {
+      candidates = [`${resolved}${sep}README.md`, `${resolved}${sep}readme.md`];
+    } else if (!name.includes(".")) {
+      candidates = [`${resolved}.md`, `${resolved}${sep}README.md`, resolved];
+    } else {
+      alert(tr("dialog.unsupportedLocalLink", resolved));
+      return;
+    }
+
+    for (const candidate of candidates) {
+      const openExisting = findTabByPath(candidate);
+      if (openExisting) {
+        if (anchor) pendingAnchor = anchor;
+        switchTab(openExisting.id);
+        return;
+      }
+      try {
+        const content = await readTextFile(candidate);
+        if (anchor) pendingAnchor = anchor;
+        openFileInTab(candidate, content);
+        pushRecent(candidate);
+        return;
+      } catch {
+        /* 尝试下一个候选路径 */
+      }
+    }
+
+    alert(`${tr("dialog.fileMissing")}\n${resolved}`);
+  }
+
+  function stripMdExt(name: string): string {
+    return name.replace(/\.(md|markdown|mdx|txt)$/i, "");
+  }
+
+  async function openWikiLink(target: string, anchor: string) {
+    recordNav({ tabId, path: $doc.path, headingId: get(activeHeadingId) });
+
+    if (!target) {
+      if (anchor) void scrollToId(slugify(anchor));
+      return;
+    }
+
+    const normalizedTarget = stripMdExt(target.replace(/\\/g, "/").trim()).toLowerCase();
+    const anchorId = anchor ? slugify(anchor) : "";
+
+    // 1. 先查已打开标签页
+    const openMatch = get(tabs).find((t) => {
+      const stemFromPath = t.path ? stripMdExt(basename(t.path)).toLowerCase() : "";
+      const stemFromName = stripMdExt(t.name).toLowerCase();
+      return stemFromPath === normalizedTarget || stemFromName === normalizedTarget;
+    });
+    if (openMatch) {
+      if (anchorId) pendingAnchor = anchorId;
+      switchTab(openMatch.id);
+      return;
+    }
+
+    if (!isTauri) {
+      alert(tr("dialog.localLinkDesktopOnly"));
+      return;
+    }
+
+    const dir = docDir($doc.path);
+    if (!dir) {
+      alert(tr("dialog.relativeLinkUnsaved"));
+      return;
+    }
+
+    const sep = dir.includes("\\") ? "\\" : "/";
+    const { invoke } = await import("@tauri-apps/api/core");
+
+    // 2. 直接按相对路径匹配（同目录或子目录）
+    const cleanRel = target.replace(/[\\/]+/g, sep).replace(/^[\\/]+/, "");
+    const directCandidates = /\.(md|markdown|mdx|txt)$/i.test(cleanRel)
+      ? [`${dir}${sep}${cleanRel}`]
+      : [`${dir}${sep}${cleanRel}.md`, `${dir}${sep}${cleanRel}`];
+
+    for (const cand of directCandidates) {
+      try {
+        const content = await readTextFile(cand);
+        if (anchorId) pendingAnchor = anchorId;
+        openFileInTab(cand, content);
+        pushRecent(cand);
+        return;
+      } catch {
+        /* 尝试工作区模糊检索 */
+      }
+    }
+
+    // 3. 在同目录树下按文件名（去后缀）、路径尾或一级标题匹配
+    try {
+      const files = await invoke<{ path: string; rel_path: string; title: string }[]>(
+        "list_workspace_files",
+        { dir, includeCode: false, maxFiles: 400 },
+      );
+      const hit = files.find((f) => {
+        const relNoExt = stripMdExt(f.rel_path.replace(/\\/g, "/")).toLowerCase();
+        const fileNoExt = stripMdExt(basename(f.path)).toLowerCase();
+        return (
+          relNoExt === normalizedTarget ||
+          fileNoExt === normalizedTarget ||
+          f.title.trim().toLowerCase() === normalizedTarget
+        );
+      });
+      if (hit) {
+        const content = await readTextFile(hit.path);
+        if (anchorId) pendingAnchor = anchorId;
+        openFileInTab(hit.path, content);
+        pushRecent(hit.path);
+        return;
+      }
+    } catch {
+      /* ignore */
+    }
+
+    // 4. 不存在则询问是否新建双链笔记
+    const safeName = cleanRel.replace(/[<>:"|?*]/g, "_");
+    const newPath = /\.(md|markdown|mdx|txt)$/i.test(safeName)
+      ? `${dir}${sep}${safeName}`
+      : `${dir}${sep}${safeName}.md`;
+    if (window.confirm(`未找到双向链接文档「${target}」。\n是否立即新建并打开？\n${newPath}`)) {
+      const title = stripMdExt(basename(newPath));
+      const initial = `# ${title}\n\n`;
+      try {
+        await invoke<string>("write_text_file", { path: newPath, content: initial });
+        openFileInTab(newPath, initial);
+        pushRecent(newPath);
+      } catch (e) {
+        alert(tr("dialog.saveFailed") + String(e));
+      }
+    }
   }
 
   async function openExternal(url: string) {
@@ -162,8 +726,10 @@
 
   onMount(() => {
     schedule(source);
-    // 首次渲染后挂载标题观察器（schedule 是异步的，延一帧确保 container 有内容）
-    requestAnimationFrame(setupHeadingObserver);
+    // 首次渲染后挂载标题观察器（仅阅读模式）
+    if (mode === "read") {
+      requestAnimationFrame(setupHeadingObserver);
+    }
   });
 
   onDestroy(() => {
@@ -174,20 +740,76 @@
   });
 </script>
 
+<!-- svelte-ignore a11y-no-static-element-interactions, a11y-click-events-have-key-events -->
 <div
   class="preview-scroll"
   class:full={mode === "read"}
   bind:this={scrollEl}
-  on:click={handleLinkClick}
+  on:click={handlePreviewClick}
+  on:auxclick={handleAuxClick}
 >
+  <PreviewFind
+    bind:this={findRef}
+    visible={findOpen}
+    {container}
+    onClose={() => (findOpen = false)}
+  />
+  {#if $aiConfig.enabled && $activeXRay.length > 0}
+    <div class="xray-bar" on:click|stopPropagation>
+      <span>🖍️ X 光导读 ({$activeXRay.length})：🟡 结论 · 🔵 定义 · 🔴 坑点</span>
+      <div class="xray-actions">
+        <button type="button" class="xr-btn" on:click={saveXRayToSidecar}>📌 存为伴生批注</button>
+        <button type="button" class="xr-btn" on:click={solidifyXRay}>✨ 固化为 ==mark==</button>
+        <button type="button" class="xr-btn" on:click={() => activeXRay.set([])}>×</button>
+      </div>
+    </div>
+  {/if}
   <div class="prose reading-col" bind:this={container}></div>
 </div>
+
+<Lightbox item={lightboxItem} onClose={() => (lightboxItem = null)} />
 
 <style>
   .preview-scroll {
     height: 100%;
     overflow-y: auto;
     background: var(--reading-bg);
+  }
+  .xray-bar {
+    position: sticky;
+    top: 8px;
+    z-index: 35;
+    margin: 8px auto 0;
+    max-width: var(--reading-max-width);
+    padding: 5px 10px;
+    border-radius: 7px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--fg);
+  }
+  .xray-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .xr-btn {
+    padding: 2px 7px;
+    border-radius: 4px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+    color: var(--fg-soft);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .xr-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
   }
   /* 阅读模式：内容铺满，不再强制窄列居中 */
   .preview-scroll.full .reading-col {

@@ -73,3 +73,55 @@ input:focus-visible,
   white-space: nowrap;
   border: 0;
 }
+
+/* 打印 / 导出 PDF 排版 */
+@media print {
+  html,
+  body,
+  #app,
+  .app,
+  .body,
+  .main,
+  .pane,
+  .pane-col,
+  .preview-scroll {
+    height: auto !important;
+    overflow: visible !important;
+    display: block !important;
+    background: #ffffff !important;
+    color: #1f2328 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .toolbar,
+  .tabs-bar,
+  .sidebar,
+  .sidebar-restore,
+  .statusbar,
+  .editor-col,
+  .preview-find,
+  .code-toolbar,
+  .lightbox-overlay,
+  .ai-drawer-wrap,
+  .ai-sel-pop,
+  .xray-bar,
+  .mermaid-ai-edit-btn,
+  .mermaid-fix-btn,
+  .vsm-sidecar-pin {
+    display: none !important;
+  }
+  .preview-col {
+    visibility: visible !important;
+    width: 100% !important;
+  }
+  .reading-col {
+    max-width: none !important;
+    padding: 0 !important;
+  }
+  .prose pre,
+  .prose blockquote,
+  .prose .mermaid,
+  .prose table {
+    break-inside: avoid;
+  }
+}

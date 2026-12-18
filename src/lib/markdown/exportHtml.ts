@@ -9,11 +9,47 @@
  */
 import { renderHtml } from "./render.ts";
 import { theme } from "../theme/theme.ts";
-import { isTauri, saveAsFile } from "../tauri/fs.ts";
+import { isMobile, isTauri, saveAsFile } from "../tauri/fs.ts";
 
-/** 抓取当前文档已渲染的 prose 容器 HTML（含 Shiki 内联样式） */
-function captureProseHtml(src: string): string {
-  // 重新渲染一份干净的 HTML（避免抓到运行中的 DOM 改写）
+/** 抓取当前文档已渲染的 prose 容器 HTML（保留已渲染的 Mermaid SVG 与 Shiki 样式，清理交互工具条与查找高亮） */
+export async function captureProseHtml(
+  src: string,
+  renderedContainer?: HTMLElement | null,
+): Promise<string> {
+  if (renderedContainer && renderedContainer.innerHTML.trim()) {
+    const clone = renderedContainer.cloneNode(true) as HTMLElement;
+    clone
+      .querySelectorAll(".code-toolbar, .mermaid-fix-btn, .mermaid-ai-edit-btn, .vsm-sidecar-pin")
+      .forEach((el) => el.remove());
+    clone.querySelectorAll("mark.preview-find-hit, mark.vsm-overlay-hl").forEach((m) => {
+      const parent = m.parentNode;
+      if (!parent) return;
+      while (m.firstChild) parent.insertBefore(m.firstChild, m);
+      parent.removeChild(m);
+      parent.normalize();
+    });
+    // 尝试将本地 asset 协议图片内联为 Base64，保证导出的 HTML 离线可用
+    const imgs = Array.from(clone.querySelectorAll<HTMLImageElement>("img"));
+    for (const img of imgs) {
+      const s = img.getAttribute("src") ?? "";
+      if (!/^(https?:\/\/asset\.localhost|asset:)/i.test(s)) continue;
+      try {
+        const res = await fetch(s);
+        if (!res.ok) continue;
+        const blob = await res.blob();
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result ?? ""));
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(blob);
+        });
+        if (dataUrl) img.src = dataUrl;
+      } catch {
+        /* 转换失败保留原 src */
+      }
+    }
+    return clone.innerHTML;
+  }
   return renderHtml(src);
 }
 
@@ -39,8 +75,8 @@ function inlineCss(): string {
   const isDark = theme.resolved === "dark";
   // 直接复用应用运行时的 CSS 变量定义，保证视觉一致
   const rootVars = isDark
-    ? `:root{--bg:#0d1117;--fg:#e6edf3;--reading-fg:#e6edf3;--reading-bg:#0d1117;--code-bg:#161b22;--code-fg:#e6edf3;--accent:#58a6ff;--border:#30363d;--border-soft:#21262d;}`
-    : `:root{--bg:#ffffff;--fg:#1f2328;--reading-fg:#1f2328;--reading-bg:#ffffff;--code-bg:#f6f8fa;--code-fg:#1f2328;--accent:#0969da;--border:#d0d7de;--border-soft:#e6e8eb;}`;
+    ? `:root{--bg:#0d1117;--fg:#e6edf3;--reading-fg:#e6edf3;--reading-bg:#0d1117;--code-bg:#161b22;--code-fg:#e6edf3;--accent:#58a6ff;--border:#30363d;--border-soft:#21262d;--mark-bg:rgba(250,204,21,0.28);--mark-fg:#fef08a;}`
+    : `:root{--bg:#ffffff;--fg:#1f2328;--reading-fg:#1f2328;--reading-bg:#ffffff;--code-bg:#f6f8fa;--code-fg:#1f2328;--accent:#0969da;--border:#d0d7de;--border-soft:#e6e8eb;--mark-bg:#fff3a3;--mark-fg:inherit;}`;
 
   return `${rootVars}
 body{margin:0;background:var(--reading-bg);color:var(--reading-fg);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-size:16px;line-height:1.7;}
@@ -64,8 +100,25 @@ body{margin:0;background:var(--reading-bg);color:var(--reading-fg);font-family:-
 .prose th,.prose td{border:1px solid var(--border);padding:.4em .8em;}
 .prose th{background:var(--code-bg);font-weight:600;}
 .prose hr{border:none;border-top:2px solid var(--border-soft);margin:2em 0;}
+.prose mark{background:var(--mark-bg);color:var(--mark-fg);padding:.08em .25em;border-radius:4px;}
 .prose input[type=checkbox]{margin-right:.4em;}
+.prose .code-block{margin:0 0 1em;border-radius:8px;background:var(--code-bg);border:1px solid var(--border-soft);overflow:hidden;}
+.prose .code-block>pre{margin:0;border-radius:0;}
+.prose .code-toolbar{display:none;}
+.prose details.frontmatter{margin:0 0 1.2em;padding:.5rem .85rem;border:1px solid var(--border-soft);border-radius:8px;background:var(--border-soft);font-size:13px;}
+.prose .fm-list{margin:.55rem 0 .1rem;display:grid;gap:.25rem;}
+.prose .fm-row{display:grid;grid-template-columns:minmax(90px,auto) 1fr;gap:.75rem;}
+.prose .fm-row dt{opacity:.7;font-family:var(--font-mono,monospace);font-size:12px;}
+.prose .fm-row dd{margin:0;}
+.prose blockquote.callout{margin:0 0 1em;padding:.7rem 1rem;border-radius:4px;border-left:4px solid var(--callout-color,var(--accent));background:var(--callout-bg,rgba(127,127,127,.08));color:var(--reading-fg);}
+.prose .callout-title{display:flex;align-items:center;gap:6px;font-weight:600;margin-bottom:.35em;color:var(--callout-color,var(--accent));}
+.prose blockquote.callout.callout-note{--callout-color:#0969da;--callout-bg:rgba(9,105,218,.08);}
+.prose blockquote.callout.callout-tip{--callout-color:#1a7f37;--callout-bg:rgba(26,127,55,.08);}
+.prose blockquote.callout.callout-important{--callout-color:#8250df;--callout-bg:rgba(130,80,223,.08);}
+.prose blockquote.callout.callout-warning{--callout-color:#9a6700;--callout-bg:rgba(154,103,0,.1);}
+.prose blockquote.callout.callout-caution{--callout-color:#cf222e;--callout-bg:rgba(207,34,46,.08);}
 .prose .mermaid{text-align:center;margin:0 0 1em;}
+.prose .mermaid svg{max-width:100%;height:auto;}
 ${collectKatexCss()}`;
 }
 
@@ -79,8 +132,12 @@ function fontVars(): string {
  * @param src Markdown 源码
  * @param defaultName 默认文件名（无后缀）
  */
-export async function exportHtml(src: string, defaultName: string): Promise<string | null> {
-  const body = captureProseHtml(src);
+export async function exportHtml(
+  src: string,
+  defaultName: string,
+  renderedContainer?: HTMLElement | null,
+): Promise<string | null> {
+  const body = await captureProseHtml(src, renderedContainer);
   const css = inlineCss();
   const fontV = fontVars();
   const html = `<!doctype html>
@@ -103,7 +160,18 @@ ${body}
 
   const filename = (defaultName.replace(/\.[^.]+$/, "") || "export") + ".html";
   if (isTauri) {
-    return saveAsFile(html); // 弹另存为对话框，用户选位置
+    if (isMobile) {
+      return saveAsFile(html);
+    }
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const { invoke } = await import("@tauri-apps/api/core");
+    const target = await save({
+      defaultPath: filename,
+      filters: [{ name: "HTML", extensions: ["html", "htm"] }],
+    });
+    if (!target) return null;
+    await invoke<string>("write_text_file", { path: target, content: html });
+    return target;
   }
   // 浏览器：触发下载
   download(html, filename);

@@ -15,6 +15,8 @@
   --code-bg: #f6f8fa;
   --code-fg: #1f2328;
   --selection: #0550ae33;
+  --mark-bg: #fff3a3;
+  --mark-fg: inherit;
 
   /* 阅读区 */
   --reading-fg: #1f2328;
@@ -55,6 +57,8 @@
   --code-bg: #161b22;
   --code-fg: #e6edf3;
   --selection: #1f6feb55;
+  --mark-bg: rgba(250, 204, 21, 0.28);
+  --mark-fg: #fef08a;
 
   --reading-fg: #e6edf3;
   --reading-bg: #0d1117;

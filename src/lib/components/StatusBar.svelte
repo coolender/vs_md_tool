@@ -15,11 +15,11 @@
   }
 </script>
 
-<footer class="statusbar" on:click={cycleMode} title={tr("status.cycleHint")}>
+<footer class="statusbar">
   {#if $saveError}
-    <span class="save-error" title={$saveError} on:click|stopPropagation={cycleMode}>⚠</span>
+    <span class="save-error" title={$saveError}>⚠</span>
   {/if}
-  <span class="item">
+  <button type="button" class="stats-btn item" on:click={cycleMode} title={tr("status.cycleHint")}>
     {#if mode === "words"}
       {fmt($stats.words)} {$t("status.words")}
     {:else if mode === "chars"}
@@ -27,7 +27,7 @@
     {:else}
       {fmt($stats.words)} {$t("status.words")} · {fmt($stats.lines)} {$t("status.lines")} · {$t("status.about")} {$stats.readingMinutes} {$t("status.minutes")}
     {/if}
-  </span>
+  </button>
   <span class="spacer"></span>
   <span class="item path" title={$doc.path ?? tr("doc.unsaved")}>
     {$doc.path ?? tr("doc.unsaved")}
@@ -47,7 +47,15 @@
     color: var(--fg-muted);
     flex-shrink: 0;
     user-select: none;
+  }
+  .stats-btn {
     cursor: pointer;
+    color: inherit;
+    font: inherit;
+    padding: 0;
+  }
+  .stats-btn:hover {
+    color: var(--fg);
   }
   .item {
     white-space: nowrap;

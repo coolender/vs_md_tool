@@ -15,6 +15,8 @@ export interface Settings {
   watchFiles: boolean;
   /** 左侧栏是否显示（跨会话记忆） */
   sidebarVisible: boolean;
+  /** 左侧栏宽度（像素，可拖拽调整） */
+  sidebarWidth: number;
   /** 界面语言：'zh' | 'en'，默认 'zh' */
   locale: "zh" | "en";
 }
@@ -24,6 +26,7 @@ const DEFAULTS: Settings = {
   autoSaveDelay: 300000,
   watchFiles: true,
   sidebarVisible: true,
+  sidebarWidth: 260,
   locale: "zh",
 };
 

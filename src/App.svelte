@@ -1,12 +1,26 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import Toolbar from "./lib/components/Toolbar.svelte";
   import TabBar from "./lib/components/TabBar.svelte";
   import StatusBar from "./lib/components/StatusBar.svelte";
   import EditorPane from "./lib/editor/EditorPane.svelte";
   import Sidebar from "./lib/sidebar/Sidebar.svelte";
   import { mode } from "./lib/stores/mode.ts";
-  import { doc, markSaved, openNew, openFileInTab, closeTab, cycleTab, anyDirty, dirtyTabs, activeId } from "./lib/stores/doc.ts";
+  import {
+    doc,
+    markSaved,
+    openNew,
+    openFileInTab,
+    closeTab,
+    cycleTab,
+    anyDirty,
+    dirtyTabs,
+    activeId,
+    tabs,
+    switchTab,
+    reopenLastClosedTab,
+    restoreDrafts,
+  } from "./lib/stores/doc.ts";
   import { theme } from "./lib/theme/theme.ts";
   import { ensureHighlighter } from "./lib/markdown/parser.ts";
   import { resetMermaidTheme } from "./lib/markdown/render.ts";
@@ -17,11 +31,44 @@
   import { loadBookmarks } from "./lib/stores/bookmarks.ts";
   import { startFileWatcher } from "./lib/stores/fileWatch.ts";
   import { listDrafts } from "./lib/stores/drafts.ts";
-  import { restoreDrafts } from "./lib/stores/doc.ts";
+  import {
+    restoreSavedSession,
+    enableSessionPersistence,
+    saveSessionNow,
+  } from "./lib/stores/session.ts";
+  import { stepNav, runWithNavRestore } from "./lib/stores/navHistory.ts";
+  import {
+    aiConfig,
+    aiPanelOpen,
+    loadAiConfig,
+    updateAiConfig,
+    activeXRay,
+    matchesShortcut,
+    DEFAULT_AI_SHORTCUTS,
+  } from "./lib/ai/store.ts";
+  import { solidifyXRayToMarkdown } from "./lib/ai/annotations.ts";
+  import { scheduleAutoSave } from "./lib/stores/fileWatch.ts";
+  import { setContent, findTabByPath } from "./lib/stores/doc.ts";
+  import { parseLocalHref, resolveLocalPath } from "./lib/utils.ts";
+  import Lightbox, { type LightboxItem } from "./lib/components/Lightbox.svelte";
   import { get } from "svelte/store";
   import { tr } from "./lib/i18n/index.ts";
 
   let editorPaneRef: any;
+  let sidebarRef: any;
+  let sidebarWidth = $settings.sidebarWidth ?? 260;
+  let resizingSidebar = false;
+  let aiPanelWidth = $aiConfig.panelWidth ?? 360;
+  let lastNormalAiWidth = 380;
+  let resizingAiPanel = false;
+  let aiLightboxItem: LightboxItem | null = null;
+
+  $: if (!resizingSidebar) {
+    sidebarWidth = $settings.sidebarWidth ?? 260;
+  }
+  $: if (!resizingAiPanel) {
+    aiPanelWidth = $aiConfig.panelWidth ?? 360;
+  }
 
   // 预加载 Shiki（不阻塞首屏）
   onMount(() => {
@@ -29,15 +76,24 @@
     void loadSettings();
     void loadThemePrefs();
     void loadBookmarks();
+    void loadAiConfig();
     setupCloseGuard();
     setupShortcuts();
+    setupMouseNav();
     setupSingleInstanceListener();
     setupMobileIntentListener();
-    restoreSession();
-    openStartupFile();
+    void setupNativeDragDrop();
+    void initStartupFiles();
     // 文件外部变动检测：移动端沙盒语义不同，暂不启用轮询
     if (!isMobile) startFileWatcher();
   });
+
+  async function initStartupFiles() {
+    await restoreSavedSession();
+    await restoreSession();
+    await openStartupFile();
+    enableSessionPersistence();
+  }
 
   // 主题变化 -> 重置 Mermaid 主题
   let lastTheme = $theme;
@@ -57,6 +113,7 @@
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
       const win = getCurrentWindow();
       win.onCloseRequested(async (e) => {
+        await saveSessionNow();
         if (!anyDirty()) return;
         e.preventDefault();
         const dirty = dirtyTabs();
@@ -111,8 +168,56 @@
   }
 
   // 全局快捷键
+  function isInEditor(target: EventTarget | null): boolean {
+    return target instanceof HTMLElement && Boolean(target.closest(".cm-editor"));
+  }
+
   function setupShortcuts() {
     window.addEventListener("keydown", async (e) => {
+      if ($aiConfig.enabled) {
+        const sc = $aiConfig.shortcuts ?? DEFAULT_AI_SHORTCUTS;
+        if (matchesShortcut(e, sc.togglePanel)) {
+          e.preventDefault();
+          aiPanelOpen.update((v) => !v);
+          return;
+        }
+        if (matchesShortcut(e, sc.inlineEdit)) {
+          e.preventDefault();
+          if ($mode === "read") {
+            aiPanelOpen.set(true);
+          } else {
+            const inst = window.prompt("请输入 AI 编辑指令（如：把选中内容转为表格 / 精简表述）：");
+            if (inst?.trim()) {
+              editorPaneRef?.triggerInlineAi?.(inst.trim());
+            }
+          }
+          return;
+        }
+        if (matchesShortcut(e, sc.smartPaste) && $mode !== "read") {
+          e.preventDefault();
+          void editorPaneRef?.triggerSmartPaste?.();
+          return;
+        }
+        if (matchesShortcut(e, sc.toggleGhost)) {
+          e.preventDefault();
+          updateAiConfig({ ghostCompletion: !$aiConfig.ghostCompletion });
+          return;
+        }
+      }
+
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          await handleNav(-1);
+          return;
+        }
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          await handleNav(1);
+          return;
+        }
+      }
+
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
       switch (e.key.toLowerCase()) {
@@ -136,9 +241,32 @@
             await handleExportHtml();
           }
           break;
+        case "p":
+          e.preventDefault();
+          await handlePrintPdf();
+          break;
+        case "f":
+          if (e.shiftKey) {
+            e.preventDefault();
+            if (!$settings.sidebarVisible) {
+              updateSettings({ sidebarVisible: true });
+              await tick();
+            }
+            await sidebarRef?.openSearchTab?.();
+          } else if ($mode === "read" || !isInEditor(e.target)) {
+            e.preventDefault();
+            editorPaneRef?.openPreviewFind?.();
+          }
+          break;
         case "n":
           e.preventDefault();
           openNew();
+          break;
+        case "t":
+          if (e.shiftKey && !isInEditor(e.target)) {
+            e.preventDefault();
+            await reopenLastClosedTab();
+          }
           break;
         case "\\":
           // Ctrl+\ 分栏↔编辑；Ctrl+Shift+\ 分栏↔阅读
@@ -151,8 +279,11 @@
           }
           break;
         case "b":
-          e.preventDefault();
-          toggleSidebar();
+          // Ctrl+B 在编辑器内部用于加粗，外部或 Ctrl+Shift+B 用于切换侧栏
+          if (e.shiftKey || !isInEditor(e.target)) {
+            e.preventDefault();
+            toggleSidebar();
+          }
           break;
         case "tab":
           // Ctrl+Tab / Ctrl+Shift+Tab 循环标签
@@ -166,6 +297,126 @@
           break;
       }
     });
+  }
+
+  function setupMouseNav() {
+    window.addEventListener("mouseup", (e) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        void handleNav(-1);
+      } else if (e.button === 4) {
+        e.preventDefault();
+        void handleNav(1);
+      }
+    });
+  }
+
+  async function handleNav(dir: -1 | 1) {
+    const entry = stepNav(dir);
+    if (!entry) return;
+    runWithNavRestore(async () => {
+      const list = get(tabs);
+      const targetTab = list.find((t) => t.id === entry.tabId);
+      if (targetTab) {
+        switchTab(targetTab.id);
+      } else if (entry.path && isTauri) {
+        try {
+          const { readTextFile } = await import("./lib/tauri/fs.ts");
+          const content = await readTextFile(entry.path);
+          openFileInTab(entry.path, content);
+        } catch {
+          return;
+        }
+      } else {
+        return;
+      }
+      if (entry.headingId) {
+        await tick();
+        setTimeout(() => {
+          void editorPaneRef?.scrollToId?.(entry.headingId!);
+        }, 60);
+      }
+    });
+  }
+
+  async function handlePrintPdf() {
+    if ($mode === "edit") {
+      mode.set("read");
+      await tick();
+      await new Promise((r) => setTimeout(r, 240));
+    }
+    window.print();
+  }
+
+  async function setupNativeDragDrop() {
+    if (!isTauri || isMobile) return;
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const { readTextFile } = await import("./lib/tauri/fs.ts");
+      await getCurrentWindow().onDragDropEvent(async (event) => {
+        if (event.payload.type !== "drop") return;
+        const paths = event.payload.paths ?? [];
+        for (const p of paths) {
+          if (/\.(md|markdown|mdx|txt)$/i.test(p)) {
+            try {
+              const content = await readTextFile(p);
+              openFileInTab(p, content);
+              pushRecent(p);
+            } catch {
+              /* 忽略无法读取的文件 */
+            }
+          } else if (
+            /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(p) &&
+            $mode !== "read"
+          ) {
+            const norm = p.replace(/\\/g, "/");
+            const docPath = $doc.path?.replace(/\\/g, "/") ?? "";
+            const docDir = docPath ? docPath.slice(0, docPath.lastIndexOf("/")) : "";
+            let ref = norm;
+            if (docDir && norm.toLowerCase().startsWith(docDir.toLowerCase() + "/")) {
+              ref = norm.slice(docDir.length + 1);
+            }
+            const name = norm.split("/").pop() ?? "image";
+            const alt = name.replace(/\.[^.]+$/, "");
+            editorPaneRef?.insertText?.(`![${alt}](${ref})\n`);
+          }
+        }
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function startSidebarResize(e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    resizingSidebar = true;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    const onMove = (ev: PointerEvent) => {
+      const maxW = Math.max(480, Math.floor(window.innerWidth * 0.45));
+      sidebarWidth = Math.max(180, Math.min(maxW, startW + (ev.clientX - startX)));
+    };
+    const finish = () => {
+      if (!resizingSidebar) return;
+      resizingSidebar = false;
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      updateSettings({ sidebarWidth });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  }
+
+  function resetSidebarWidth() {
+    sidebarWidth = 260;
+    updateSettings({ sidebarWidth: 260 });
   }
 
   async function handleOpen() {
@@ -210,10 +461,33 @@
       const { exportHtml } = await import("./lib/markdown/exportHtml.ts");
       const { basename } = await import("./lib/utils.ts");
       const name = $doc.path ? basename($doc.path) : tr("doc.untitled");
-      const saved = await exportHtml($doc.content, name);
+      const container = editorPaneRef?.getPreviewContainer?.() ?? null;
+      const saved = await exportHtml($doc.content, name, container);
       if (saved) {
         // 不加入 .md 最近文件列表（它是 html）
       }
+    } catch (e) {
+      alert(tr("dialog.exportFailed") + String(e));
+    }
+  }
+
+  async function handleExportDocx() {
+    try {
+      const { exportDocx } = await import("./lib/markdown/exportDocx.ts");
+      const { basename } = await import("./lib/utils.ts");
+      const name = $doc.path ? basename($doc.path) : tr("doc.untitled");
+      await exportDocx($doc.content, name);
+    } catch (e) {
+      alert(tr("dialog.exportFailed") + String(e));
+    }
+  }
+
+  async function handleCopyWechat() {
+    try {
+      const { copyWechatHtml } = await import("./lib/markdown/exportWechat.ts");
+      const container = editorPaneRef?.getPreviewContainer?.() ?? null;
+      await copyWechatHtml($doc.content, container);
+      alert(tr("dialog.wechatCopied"));
     } catch (e) {
       alert(tr("dialog.exportFailed") + String(e));
     }
@@ -347,16 +621,138 @@
   function jumpToHeading(id: string) {
     editorPaneRef?.scrollToId?.(id);
   }
+
+  // 目录全文搜索 / 测验 / 伴生批注点击直达文件某行
+  async function jumpToFileLine(path: string, line0: number) {
+    const existing = findTabByPath(path);
+    if (existing) {
+      switchTab(existing.id);
+    } else if (isTauri) {
+      try {
+        const { readTextFile } = await import("./lib/tauri/fs.ts");
+        const content = await readTextFile(path);
+        openFileInTab(path, content);
+        pushRecent(path);
+      } catch {
+        return;
+      }
+    }
+    await tick();
+    setTimeout(() => {
+      void editorPaneRef?.scrollToLine?.(line0);
+    }, 80);
+  }
+
+  async function openLocalHrefFromAi(href: string) {
+    const { path: rawPath, anchor } = parseLocalHref(href);
+    const resolved = resolveLocalPath($doc.path, rawPath);
+    if (!resolved) return;
+    const existing = findTabByPath(resolved);
+    if (existing) {
+      switchTab(existing.id);
+    } else if (isTauri) {
+      try {
+        const { readTextFile } = await import("./lib/tauri/fs.ts");
+        const content = await readTextFile(resolved);
+        openFileInTab(resolved, content);
+        pushRecent(resolved);
+      } catch {
+        return;
+      }
+    }
+    if (anchor) {
+      await tick();
+      setTimeout(() => void editorPaneRef?.scrollToId?.(anchor), 120);
+    }
+  }
+
+  function insertAiIntoDoc(mdText: string, asPrependCallout = false) {
+    const cur = $doc.content;
+    if (asPrependCallout) {
+      const quoted = mdText
+        .trim()
+        .split(/\r?\n/)
+        .map((l) => `> ${l}`)
+        .join("\n");
+      const block = `> [!NOTE] AI 导读总结\n${quoted}\n\n`;
+      setContent(block + cur);
+    } else {
+      const sep = cur.endsWith("\n") ? "\n" : "\n\n";
+      setContent(`${cur}${sep}${mdText.trim()}\n`);
+    }
+    scheduleAutoSave(get(activeId));
+  }
+
+  function solidifyXRayFromPanel() {
+    const updated = solidifyXRayToMarkdown($doc.content, $activeXRay);
+    if (updated !== $doc.content) {
+      setContent(updated);
+      scheduleAutoSave(get(activeId));
+    }
+    activeXRay.set([]);
+  }
+
+  function startAiPanelResize(e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    resizingAiPanel = true;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    const startX = e.clientX;
+    const startW = aiPanelWidth;
+    const onMove = (ev: PointerEvent) => {
+      const maxW = Math.max(560, Math.floor(window.innerWidth * 0.78));
+      aiPanelWidth = Math.max(260, Math.min(maxW, startW - (ev.clientX - startX)));
+    };
+    const finish = () => {
+      if (!resizingAiPanel) return;
+      resizingAiPanel = false;
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      updateAiConfig({ panelWidth: aiPanelWidth });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  }
+
+  function resetAiPanelWidth() {
+    aiPanelWidth = 380;
+    updateAiConfig({ panelWidth: 380 });
+  }
+
+  function toggleAiPanelWide() {
+    const wideThreshold = Math.min(620, Math.floor(window.innerWidth * 0.48));
+    if (aiPanelWidth >= wideThreshold) {
+      aiPanelWidth = lastNormalAiWidth >= 260 && lastNormalAiWidth < wideThreshold ? lastNormalAiWidth : 380;
+    } else {
+      lastNormalAiWidth = aiPanelWidth;
+      aiPanelWidth = Math.min(760, Math.floor(window.innerWidth * 0.56));
+    }
+    updateAiConfig({ panelWidth: aiPanelWidth });
+  }
 </script>
 
 <div class="app" data-mode={$mode}>
-  <Toolbar onUndo={() => editorPaneRef?.undo?.()} onRedo={() => editorPaneRef?.redo?.()} />
+  <Toolbar
+    onUndo={() => editorPaneRef?.undo?.()}
+    onRedo={() => editorPaneRef?.redo?.()}
+    onBack={() => void handleNav(-1)}
+    onForward={() => void handleNav(1)}
+    onExportHtml={handleExportHtml}
+    onExportDocx={handleExportDocx}
+    onCopyWechat={handleCopyWechat}
+    onPrintPdf={() => void handlePrintPdf()}
+  />
   <TabBar />
 
   <div class="body">
     {#if $settings.sidebarVisible}
-      <aside class="sidebar">
-        <Sidebar onJump={jumpToHeading} />
+      <aside class="sidebar" style="width: {sidebarWidth}px">
+        <Sidebar bind:this={sidebarRef} onJump={jumpToHeading} onOpenHit={jumpToFileLine} />
         <button
           class="sidebar-collapse"
           on:click={toggleSidebar}
@@ -364,6 +760,14 @@
           aria-label={tr("sidebar.collapse")}
         >‹</button>
       </aside>
+      <!-- svelte-ignore a11y-no-static-element-interactions -->
+      <div
+        class="sidebar-resizer"
+        class:dragging={resizingSidebar}
+        title="左右拖动调整侧栏宽度（双击恢复默认）"
+        on:pointerdown={startSidebarResize}
+        on:dblclick={resetSidebarWidth}
+      ></div>
     {:else}
       <button
         class="sidebar-restore"
@@ -376,8 +780,43 @@
     <main class="main">
       <EditorPane bind:this={editorPaneRef} />
     </main>
+
+    {#if $aiConfig.enabled && $aiPanelOpen}
+      <!-- svelte-ignore a11y-no-static-element-interactions -->
+      <div
+        class="ai-resizer"
+        class:dragging={resizingAiPanel}
+        title="左右拖动调整 AI 面板宽度（双击恢复默认）"
+        on:pointerdown={startAiPanelResize}
+        on:dblclick={resetAiPanelWidth}
+      ></div>
+      <div class="ai-drawer-wrap" style="width: {aiPanelWidth}px">
+        {#await import("./lib/ai/AiPanel.svelte") then { default: AiPanel }}
+          <AiPanel
+            isWide={aiPanelWidth >= 560}
+            onToggleWide={toggleAiPanelWide}
+            onJumpHeading={jumpToHeading}
+            onJumpLine={(ln) => void editorPaneRef?.scrollToLine?.(ln)}
+            onOpenLocalLink={(href) => void openLocalHrefFromAi(href)}
+            onInsertIntoDoc={insertAiIntoDoc}
+            onSolidifyXRay={solidifyXRayFromPanel}
+            onOpenLightbox={(svgHtml) => (aiLightboxItem = { kind: "svg", svgHtml })}
+          />
+        {/await}
+      </div>
+    {/if}
   </div>
   <StatusBar />
+
+  {#if $aiConfig.enabled && $aiConfig.selectionPopover}
+    {#await import("./lib/ai/SelectionPopover.svelte") then { default: SelectionPopover }}
+      <SelectionPopover
+        onEditorRewrite={(inst, label) => editorPaneRef?.triggerInlineAi?.(inst, label)}
+      />
+    {/await}
+  {/if}
+
+  <Lightbox item={aiLightboxItem} onClose={() => (aiLightboxItem = null)} />
 </div>
 
 <style>
@@ -395,7 +834,6 @@
   .sidebar {
     width: var(--sidebar-w);
     flex-shrink: 0;
-    border-right: 1px solid var(--border-soft);
     background: var(--bg);
     overflow: hidden;
     position: relative;
@@ -423,6 +861,42 @@
     background: var(--accent);
     color: #fff;
   }
+  .sidebar-resizer {
+    position: relative;
+    width: 6px;
+    flex-shrink: 0;
+    cursor: col-resize;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg);
+  }
+  .sidebar-resizer::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 1px;
+    background: var(--border-soft);
+  }
+  .sidebar-resizer::after {
+    content: "";
+    width: 2px;
+    height: 28px;
+    border-radius: 2px;
+    background: var(--border);
+    opacity: 0;
+    transition: opacity 0.15s, background 0.15s;
+  }
+  .sidebar-resizer:hover::after,
+  .sidebar-resizer.dragging::after {
+    opacity: 1;
+    background: var(--accent);
+  }
+  .sidebar-resizer:hover,
+  .sidebar-resizer.dragging {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
   /* 恢复按钮：侧栏隐藏时贴左缘的竖条 */
   .sidebar-restore {
     width: 20px;
@@ -449,5 +923,50 @@
     flex: 1;
     min-width: 0;
     overflow: hidden;
+  }
+  .ai-drawer-wrap {
+    position: relative;
+    flex-shrink: 0;
+    background: var(--bg);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .ai-resizer {
+    position: relative;
+    width: 7px;
+    flex-shrink: 0;
+    cursor: col-resize;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg);
+  }
+  .ai-resizer::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 1px;
+    background: var(--border-soft);
+  }
+  .ai-resizer::after {
+    content: "";
+    width: 3px;
+    height: 32px;
+    border-radius: 3px;
+    background: var(--border);
+    opacity: 0.75;
+    transition: opacity 0.15s, background 0.15s, height 0.15s;
+  }
+  .ai-resizer:hover::after,
+  .ai-resizer.dragging::after {
+    opacity: 1;
+    height: 44px;
+    background: var(--accent);
+  }
+  .ai-resizer:hover,
+  .ai-resizer.dragging {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
 </style>

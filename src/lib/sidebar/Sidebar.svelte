@@ -1,12 +1,23 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import FileTree from "./FileTree.svelte";
   import Outline from "./Outline.svelte";
+  import GlobalSearch from "./GlobalSearch.svelte";
+  import Backlinks from "./Backlinks.svelte";
   import { t } from "../i18n/index.ts";
 
   // props
   export let onJump: (id: string) => void = () => {};
+  export let onOpenHit: (path: string, line0: number) => void = () => {};
 
-  let tab: "outline" | "files" = "outline";
+  let tab: "outline" | "files" | "search" | "backlinks" = "outline";
+  let searchRef: GlobalSearch;
+
+  export async function openSearchTab() {
+    tab = "search";
+    await tick();
+    await searchRef?.focusSearch?.();
+  }
 </script>
 
 <div class="sidebar-inner">
@@ -19,13 +30,25 @@
       class="tab {tab === 'files' ? 'active' : ''}"
       on:click={() => (tab = "files")}
     >{$t("sidebar.files")}</button>
+    <button
+      class="tab {tab === 'search' ? 'active' : ''}"
+      on:click={() => (tab = "search")}
+    >{$t("sidebar.search")}</button>
+    <button
+      class="tab {tab === 'backlinks' ? 'active' : ''}"
+      on:click={() => (tab = "backlinks")}
+    >{$t("sidebar.backlinks")}</button>
   </div>
 
   <div class="sidebar-body">
     {#if tab === "outline"}
       <Outline onJump={onJump} />
-    {:else}
+    {:else if tab === "files"}
       <FileTree />
+    {:else if tab === "search"}
+      <GlobalSearch bind:this={searchRef} onOpenHit={onOpenHit} />
+    {:else}
+      <Backlinks onOpenHit={onOpenHit} />
     {/if}
   </div>
 </div>

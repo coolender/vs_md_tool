@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { mode, cycleMode } from "../stores/mode.ts";
   import { doc, openNew, markSaved, openFileInTab } from "../stores/doc.ts";
   import { basename } from "../utils.ts";
@@ -10,15 +11,36 @@
   import { t, tr } from "../i18n/index.ts";
   import { editorHistory } from "../editor/editorState.ts";
   import { saveError } from "../stores/fileWatch.ts";
+  import { canGoBack, canGoForward } from "../stores/navHistory.ts";
+  import { aiConfig, aiPanelOpen, settingsModalRequest } from "../ai/store.ts";
+  import AiSettingsSection from "../ai/AiSettingsSection.svelte";
   import Bookmarks from "./Bookmarks.svelte";
 
-  // 撤销/重做回调（由 App 注入，转发到 EditorPane → Editor）
+  // 撤销/重做/前进/后退/导出回调（由 App 注入）
   export let onUndo: () => void = () => {};
   export let onRedo: () => void = () => {};
+  export let onBack: () => void = () => {};
+  export let onForward: () => void = () => {};
+  export let onExportHtml: () => Promise<void> | void = async () => {};
+  export let onExportDocx: () => Promise<void> | void = async () => {};
+  export let onCopyWechat: () => Promise<void> | void = async () => {};
+  export let onPrintPdf: () => void = () => {};
 
   let busy = false;
   let showOpenMenu = false;
+  let showExportMenu = false;
   let showSettings = false;
+
+  $: if ($settingsModalRequest.open) {
+    const focusAi = $settingsModalRequest.focusAi;
+    settingsModalRequest.set({ open: false });
+    showSettings = true;
+    if (focusAi) {
+      void tick().then(() => {
+        document.getElementById("ai-settings-anchor")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
+  }
 
   async function handleOpen() {
     if (busy) return;
@@ -83,13 +105,37 @@
 
   async function handleExportHtml() {
     if (busy) return;
+    showExportMenu = false;
     busy = true;
     try {
-      const { exportHtml } = await import("../markdown/exportHtml.ts");
-      const name = $doc.path ? basename($doc.path) : tr("doc.untitled");
-      await exportHtml($doc.content, name);
-    } catch (e) {
-      alert(tr("dialog.exportFailed") + String(e));
+      await onExportHtml();
+    } finally {
+      busy = false;
+    }
+  }
+
+  function handleExportPdf() {
+    showExportMenu = false;
+    onPrintPdf();
+  }
+
+  async function handleExportDocx() {
+    if (busy) return;
+    showExportMenu = false;
+    busy = true;
+    try {
+      await onExportDocx();
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleCopyWechat() {
+    if (busy) return;
+    showExportMenu = false;
+    busy = true;
+    try {
+      await onCopyWechat();
     } finally {
       busy = false;
     }
@@ -103,12 +149,14 @@
     showOpenMenu = !showOpenMenu;
   }
 
-  // 点击外部关闭“最近文件”下拉
+  // 点击外部关闭“最近文件”与“导出”下拉
   function handleWindowClick(e: MouseEvent) {
-    if (!showOpenMenu) return;
     const el = e.target as HTMLElement | null;
-    if (el && !el.closest(".open-wrap")) {
+    if (showOpenMenu && el && !el.closest(".open-wrap")) {
       showOpenMenu = false;
+    }
+    if (showExportMenu && el && !el.closest(".export-wrap")) {
+      showExportMenu = false;
     }
   }
 
@@ -184,10 +232,16 @@
         <button class="btn open-caret" on:click={toggleOpenMenu} title={tr("toolbar.recent")}>▾</button>
       {/if}
       {#if showOpenMenu}
-        <div class="open-menu" role="menu" on:click|stopPropagation>
+        <div
+          class="open-menu"
+          role="menu"
+          tabindex="-1"
+          on:click|stopPropagation
+          on:keydown={(e) => { if (e.key === "Escape") showOpenMenu = false; }}
+        >
           <div class="open-menu-head">{$t("toolbar.recent")}</div>
           {#each $recentFiles.slice(0, 15) as f}
-            <button class="open-menu-item" on:click={() => openRecent(f.path)} title={f.path}>
+            <button class="open-menu-item" role="menuitem" on:click={() => openRecent(f.path)} title={f.path}>
               <span class="open-menu-name">{f.name}</span>
             </button>
           {/each}
@@ -198,7 +252,34 @@
       {$t("toolbar.save")}{$doc.dirty ? " *" : ""}
     </button>
     <button class="btn" on:click={handleSaveAs} title={tr("toolbar.saveAs")}>{$t("toolbar.saveAs")}</button>
-    <button class="btn" on:click={handleExportHtml} title={tr("toolbar.export")}>{$t("toolbar.export")}</button>
+    <div class="open-wrap export-wrap">
+      <button class="btn" on:click={handleExportHtml} title={tr("toolbar.exportHtml")}>{$t("toolbar.export")}</button>
+      <button class="btn open-caret" on:click={() => (showExportMenu = !showExportMenu)} title={tr("toolbar.export")}>▾</button>
+      {#if showExportMenu}
+        <div
+          class="open-menu"
+          role="menu"
+          tabindex="-1"
+          on:click|stopPropagation
+          on:keydown={(e) => { if (e.key === "Escape") showExportMenu = false; }}
+        >
+          <button class="open-menu-item" role="menuitem" on:click={handleExportHtml}>
+            <span class="open-menu-name">{$t("toolbar.exportHtml")}</span>
+          </button>
+          <button class="open-menu-item" role="menuitem" on:click={handleExportPdf}>
+            <span class="open-menu-name">{$t("toolbar.exportPdf")}</span>
+          </button>
+          <button class="open-menu-item" role="menuitem" on:click={handleExportDocx}>
+            <span class="open-menu-name">{$t("toolbar.exportDocx")}</span>
+          </button>
+          <button class="open-menu-item" role="menuitem" on:click={handleCopyWechat}>
+            <span class="open-menu-name">{$t("toolbar.copyWechat")}</span>
+          </button>
+        </div>
+      {/if}
+    </div>
+    <button class="btn icon" on:click={onBack} disabled={!$canGoBack} title={tr("nav.back")} aria-label={tr("nav.back")}>‹</button>
+    <button class="btn icon" on:click={onForward} disabled={!$canGoForward} title={tr("nav.forward")} aria-label={tr("nav.forward")}>›</button>
     <button class="btn icon" on:click={onUndo} disabled={!$editorHistory.canUndo} title={tr("toolbar.undo")} aria-label={tr("toolbar.undo")}>↶</button>
     <button class="btn icon" on:click={onRedo} disabled={!$editorHistory.canRedo} title={tr("toolbar.redo")} aria-label={tr("toolbar.redo")}>↷</button>
     {#if $saveError}
@@ -237,6 +318,13 @@
       {$settings.locale === "zh" ? "中" : "En"}
     </button>
     <Bookmarks />
+    {#if $aiConfig.enabled}
+      <button
+        class="btn ai-toggle {$aiPanelOpen ? 'active' : ''}"
+        on:click={() => aiPanelOpen.update((v) => !v)}
+        title={tr("ai.toggleTitle")}
+      >✨ {$t("ai.button")}</button>
+    {/if}
     <button class="btn icon" on:click={() => (showSettings = true)} title={tr("toolbar.settings")} aria-label={tr("toolbar.settings")}>⚙</button>
     {#if isTauri && isWindows}
       <button
@@ -255,7 +343,16 @@
 
 {#if showSettings}
   <div class="overlay" on:click={() => (showSettings = false)} role="presentation">
-    <div class="settings-dialog" role="dialog" aria-label={tr("settings.title")} on:click|stopPropagation>
+    <!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+    <div
+      class="settings-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-label={tr("settings.title")}
+      tabindex="-1"
+      on:click|stopPropagation
+      on:keydown={(e) => { if (e.key === "Escape") showSettings = false; }}
+    >
       <div class="settings-head">
         <span>{$t("settings.title")}</span>
         <button class="settings-close" on:click={() => (showSettings = false)} aria-label={tr("settings.close")}>×</button>
@@ -320,6 +417,8 @@
           on:change={(e) => updateThemePrefs({ customCss: e.currentTarget.value })}
         ></textarea>
       </label>
+
+      <AiSettingsSection />
 
       <div class="settings-foot">
         {$t("settings.foot")}
@@ -389,6 +488,17 @@
   .btn.assoc:disabled {
     opacity: 0.5;
     cursor: default;
+  }
+  .btn.ai-toggle {
+    padding: 0 0.55rem;
+    font-size: 12px;
+    color: var(--accent);
+    border: 1px solid var(--border-soft);
+  }
+  .btn.ai-toggle.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    font-weight: 600;
   }
   .btn.locale {
     padding: 0 0.55rem;

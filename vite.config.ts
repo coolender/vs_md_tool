@@ -17,5 +17,22 @@ export default defineConfig({
   build: {
     target: "es2021",
     outDir: "dist",
+    chunkSizeWarningLimit: 900,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, "/");
+          if (norm.includes("node_modules/@codemirror/") || norm.includes("node_modules/@lezer/")) {
+            return "vendor-codemirror";
+          }
+          if (norm.includes("node_modules/markdown-it") || norm.includes("node_modules/katex")) {
+            return "vendor-markdown";
+          }
+          if (norm.includes("node_modules/@tauri-apps/")) {
+            return "vendor-tauri";
+          }
+        },
+      },
+    },
   },
 });

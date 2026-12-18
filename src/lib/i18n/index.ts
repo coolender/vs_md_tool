@@ -23,6 +23,10 @@ const zh: Dict = {
   "toolbar.save": "保存",
   "toolbar.saveAs": "另存",
   "toolbar.export": "导出",
+  "toolbar.exportHtml": "导出 HTML (Ctrl+Shift+E)",
+  "toolbar.exportPdf": "导出 PDF / 打印 (Ctrl+P)",
+  "toolbar.exportDocx": "导出 Word (.docx)",
+  "toolbar.copyWechat": "复制微信公众号排版",
   "toolbar.recent": "最近打开的文件",
   "toolbar.recent.empty": "无",
   "toolbar.toggleSidebar": "切换侧栏",
@@ -44,12 +48,15 @@ const zh: Dict = {
   "tab.close": "关闭",
   "tab.closeOthers": "关闭其它",
   "tab.closeAll": "关闭所有",
+  "tab.reopenClosed": "重新打开已关闭标签",
   "tab.new": "新建标签 (Ctrl+N)",
   "tab.recent": "最近文件",
 
   // sidebar
   "sidebar.outline": "大纲",
   "sidebar.files": "文件",
+  "sidebar.search": "搜索",
+  "sidebar.backlinks": "反链",
   "sidebar.collapse": "隐藏侧栏 (Ctrl+B)",
   "sidebar.restore": "显示侧栏 (Ctrl+B)",
 
@@ -95,6 +102,10 @@ const zh: Dict = {
   "dialog.saveAsFailed": "另存失败: ",
   "dialog.exportFailed": "导出失败: ",
   "dialog.fileMissing": "无法打开此文件，可能已被移动或删除。",
+  "dialog.relativeLinkUnsaved": "当前文档尚未保存，无法解析相对路径链接。",
+  "dialog.localLinkDesktopOnly": "浏览器预览模式不支持打开本地文件链接，请在桌面端使用。",
+  "dialog.unsupportedLocalLink": (p: unknown) => `暂不支持在阅读器内打开此类型本地文件：\n${p}`,
+  "dialog.wechatCopied": "已复制微信公众号排版，可直接粘贴到公众号后台编辑器。",
   "dialog.confirmClose": "确定关闭吗？",
   "dialog.cancel": "取消",
   "dialog.ok": "确定",
@@ -143,6 +154,42 @@ const zh: Dict = {
   "doc.emptyHeading": "无标题",
   "doc.emptyBody": "开始书写...",
   "doc.unsaved": "未保存",
+
+  // preview find
+  "find.placeholder": "在阅读区查找...",
+  "find.prev": "上一个 (Shift+Enter)",
+  "find.next": "下一个 (Enter)",
+  "find.caseSensitive": "区分大小写",
+  "find.close": "关闭 (Esc)",
+  "find.noResult": "无匹配",
+
+  // code block & lightbox & nav
+  "code.copy": "复制",
+  "code.copied": "已复制",
+  "code.wrap": "自动折行",
+  "lightbox.zoomIn": "放大",
+  "lightbox.zoomOut": "缩小",
+  "lightbox.reset": "重置",
+  "lightbox.close": "关闭 (Esc)",
+  "nav.back": "后退 (Alt+←)",
+  "nav.forward": "前进 (Alt+→)",
+
+  // workspace search
+  "search.placeholder": "目录全文搜索 (Ctrl+Shift+F)",
+  "search.includeCode": "包含代码文件",
+  "search.upScope": "扩大到上级目录",
+  "search.noDir": "请先打开一个本地文件以确定搜索目录",
+  "search.empty": "未找到匹配内容",
+  "search.searching": "搜索中...",
+
+  // AI
+  "ai.button": "AI 助手",
+  "ai.toggleTitle": "打开/关闭 AI 伴读抽屉 (Ctrl+J)",
+  "ai.enable": "启用 AI 助手（关闭时完全静默，不联网、不加载 AI 组件）",
+  "ai.sectionTitle": "AI 助手（可选 · 默认静默）",
+  "ai.testConn": "测试连接",
+  "ai.testing": "测试中...",
+  "ai.syncCcSwitch": "检测 / 接入本机 CC Switch",
 };
 
 const en: Dict = {
@@ -152,6 +199,10 @@ const en: Dict = {
   "toolbar.save": "Save",
   "toolbar.saveAs": "Save As",
   "toolbar.export": "Export",
+  "toolbar.exportHtml": "Export HTML (Ctrl+Shift+E)",
+  "toolbar.exportPdf": "Export PDF / Print (Ctrl+P)",
+  "toolbar.exportDocx": "Export Word (.docx)",
+  "toolbar.copyWechat": "Copy for WeChat MP",
   "toolbar.recent": "Recently opened files",
   "toolbar.recent.empty": "None",
   "toolbar.toggleSidebar": "Toggle sidebar",
@@ -173,12 +224,15 @@ const en: Dict = {
   "tab.close": "Close",
   "tab.closeOthers": "Close Others",
   "tab.closeAll": "Close All",
+  "tab.reopenClosed": "Reopen Closed Tab",
   "tab.new": "New tab (Ctrl+N)",
   "tab.recent": "Recent files",
 
   // sidebar
   "sidebar.outline": "Outline",
   "sidebar.files": "Files",
+  "sidebar.search": "Search",
+  "sidebar.backlinks": "Backlinks",
   "sidebar.collapse": "Hide sidebar (Ctrl+B)",
   "sidebar.restore": "Show sidebar (Ctrl+B)",
 
@@ -224,6 +278,10 @@ const en: Dict = {
   "dialog.saveAsFailed": "Save as failed: ",
   "dialog.exportFailed": "Export failed: ",
   "dialog.fileMissing": "Cannot open this file. It may have been moved or deleted.",
+  "dialog.relativeLinkUnsaved": "Current document is not saved yet, so relative links cannot be resolved.",
+  "dialog.localLinkDesktopOnly": "Opening local file links is not supported in browser preview mode. Please use the desktop app.",
+  "dialog.unsupportedLocalLink": (p: unknown) => `Opening this local file type in the reader is not supported yet:\n${p}`,
+  "dialog.wechatCopied": "Copied WeChat-styled rich text. Paste directly into the editor.",
   "dialog.confirmClose": "Close anyway?",
   "dialog.cancel": "Cancel",
   "dialog.ok": "OK",
@@ -274,6 +332,42 @@ const en: Dict = {
   "doc.emptyHeading": "Untitled",
   "doc.emptyBody": "Start writing...",
   "doc.unsaved": "Unsaved",
+
+  // preview find
+  "find.placeholder": "Find in preview...",
+  "find.prev": "Previous (Shift+Enter)",
+  "find.next": "Next (Enter)",
+  "find.caseSensitive": "Match case",
+  "find.close": "Close (Esc)",
+  "find.noResult": "No results",
+
+  // code block & lightbox & nav
+  "code.copy": "Copy",
+  "code.copied": "Copied",
+  "code.wrap": "Wrap lines",
+  "lightbox.zoomIn": "Zoom in",
+  "lightbox.zoomOut": "Zoom out",
+  "lightbox.reset": "Reset",
+  "lightbox.close": "Close (Esc)",
+  "nav.back": "Back (Alt+←)",
+  "nav.forward": "Forward (Alt+→)",
+
+  // workspace search
+  "search.placeholder": "Search in folder (Ctrl+Shift+F)",
+  "search.includeCode": "Include code files",
+  "search.upScope": "Expand to parent folder",
+  "search.noDir": "Open a local file first to search its folder",
+  "search.empty": "No matches found",
+  "search.searching": "Searching...",
+
+  // AI
+  "ai.button": "AI",
+  "ai.toggleTitle": "Toggle AI Copilot Drawer (Ctrl+J)",
+  "ai.enable": "Enable AI Assistant (silent when off: no network, no AI UI loaded)",
+  "ai.sectionTitle": "AI Assistant (Optional · Silent by Default)",
+  "ai.testConn": "Test Connection",
+  "ai.testing": "Testing...",
+  "ai.syncCcSwitch": "Detect / Link CC Switch",
 };
 
 const DICTS: Record<Locale, Dict> = { zh, en };

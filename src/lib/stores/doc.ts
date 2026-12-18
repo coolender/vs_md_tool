@@ -1,9 +1,12 @@
 import { writable, derived, get } from "svelte/store";
 import { tr } from "../i18n/index.ts";
 import { clearEditorState } from "../editor/editorState.ts";
-import { clearTabMode } from "./mode.ts";
+import { clearTabMode, getTabMode, saveTabMode, type Mode } from "./mode.ts";
+import { clearActiveHeading } from "./outline.ts";
+import { pruneNavTab } from "./navHistory.ts";
 import { cancelAutoSave, recordSave } from "./fileWatch.ts";
 import { deleteDraft, type Draft } from "./drafts.ts";
+import { readTextFile } from "../tauri/fs.ts";
 
 /**
  * 多标签文档模型。每个标签独立持有 path / content / dirty，
@@ -57,6 +60,31 @@ function createUntitled(): Tab {
 const initial = createUntitled();
 export const tabs = writable<Tab[]>([initial]);
 export const activeId = writable<string>(initial.id);
+
+interface ClosedTab {
+  path: string | null;
+  name: string;
+  content: string;
+  mode?: Mode;
+}
+
+const MAX_CLOSED = 20;
+const closedTabs: ClosedTab[] = [];
+export const hasClosedTabs = writable(false);
+
+function pushClosedTab(tab: Tab) {
+  if (tab.path === null && (isEmptyContent(tab.content) || tab.content.trim() === "")) {
+    return;
+  }
+  closedTabs.push({
+    path: tab.path,
+    name: tab.name,
+    content: tab.content,
+    mode: getTabMode(tab.id),
+  });
+  if (closedTabs.length > MAX_CLOSED) closedTabs.shift();
+  hasClosedTabs.set(closedTabs.length > 0);
+}
 
 /** 活动标签（派生） */
 export const activeTab = derived<[typeof tabs, typeof activeId], Tab>(
@@ -175,9 +203,13 @@ export async function closeTab(id: string): Promise<boolean> {
     );
     if (!ok) return false;
   }
-  // 用户确认关闭 → 清理该标签的编辑器状态/模式/自动保存定时器/草稿
+  // 记录到最近关闭栈（空白无内容页除外）
+  pushClosedTab(tab);
+  // 用户确认关闭 → 清理该标签的编辑器状态/模式/大纲焦点/导航历史/自动保存定时器/草稿
   clearEditorState(id);
   clearTabMode(id);
+  clearActiveHeading(id);
+  pruneNavTab(id);
   cancelAutoSave(id);
   void deleteDraft(id);
   const next = list.filter((t) => t.id !== id);
@@ -210,10 +242,13 @@ export async function closeOthers(id: string): Promise<void> {
     );
     if (!ok) return;
   }
-  // 清理被关标签的状态/模式/定时器/草稿
+  // 清理被关标签的状态/模式/大纲焦点/导航历史/定时器/草稿
   for (const t of others) {
+    pushClosedTab(t);
     clearEditorState(t.id);
     clearTabMode(t.id);
+    clearActiveHeading(t.id);
+    pruneNavTab(t.id);
     cancelAutoSave(t.id);
     void deleteDraft(t.id);
   }
@@ -231,10 +266,13 @@ export async function closeAll(): Promise<void> {
     );
     if (!ok) return;
   }
-  // 清理所有标签的状态/模式/定时器/草稿
+  // 清理所有标签的状态/模式/大纲焦点/导航历史/定时器/草稿
   for (const t of list) {
+    pushClosedTab(t);
     clearEditorState(t.id);
     clearTabMode(t.id);
+    clearActiveHeading(t.id);
+    pruneNavTab(t.id);
     cancelAutoSave(t.id);
     void deleteDraft(t.id);
   }
@@ -263,29 +301,82 @@ export function dirtyTabs(): Tab[] {
   return get(tabs).filter((t) => t.dirty);
 }
 
+/** 重新打开最近关闭的标签页 */
+export async function reopenLastClosedTab(): Promise<boolean> {
+  const entry = closedTabs.pop();
+  hasClosedTabs.set(closedTabs.length > 0);
+  if (!entry) return false;
+
+  if (entry.path) {
+    let content = entry.content;
+    try {
+      content = await readTextFile(entry.path);
+    } catch {
+      /* 磁盘文件暂不可读时回退缓存内容 */
+    }
+    const id = openFileInTab(entry.path, content);
+    if (entry.mode) saveTabMode(id, entry.mode);
+    return true;
+  }
+
+  const t: Tab = {
+    id: nextId(),
+    path: null,
+    name: entry.name || tr("doc.untitled"),
+    content: entry.content,
+    dirty: true,
+  };
+  if (entry.mode) saveTabMode(t.id, entry.mode);
+  tabs.update((ls) => [...ls, t]);
+  activeId.set(t.id);
+  return true;
+}
+
 /**
  * 启动时从草稿恢复未命名标签（崩溃/未正常关闭兜底）。
  * 复用草稿原 tabId，使后续 saveDraft 覆盖同一文件、deleteDraft 能对应清理。
- * 恢复为脏标签（●），用户可保存或关闭。
+ * 若当前已有会话恢复的标签，则追加合并而不覆盖它们。
  */
 export function restoreDrafts(drafts: Draft[]): void {
   if (!drafts.length) return;
-  const restored: Tab[] = drafts.map((d) => ({
-    id: d.id,
-    path: null,
-    name: tr("doc.untitled"),
-    content: d.content,
-    dirty: true,
-  }));
-  tabs.set(restored);
-  activeId.set(restored[0].id);
+  const current = get(tabs);
+  const restored: Tab[] = drafts
+    .filter((d) => !current.some((t) => t.id === d.id))
+    .map((d) => ({
+      id: d.id,
+      path: null,
+      name: tr("doc.untitled"),
+      content: d.content,
+      dirty: true,
+    }));
+  if (!restored.length) return;
+
+  const onlyBlank =
+    current.length === 1 &&
+    current[0].path === null &&
+    !current[0].dirty &&
+    isEmptyContent(current[0].content);
+
+  if (onlyBlank) {
+    tabs.set(restored);
+    activeId.set(restored[0].id);
+  } else {
+    tabs.set([...current, ...restored]);
+  }
 }
 
-function samePath(a: string, b: string): boolean {
+export function samePath(a: string, b: string): boolean {
   const na = a.replace(/\\/g, "/");
   const nb = b.replace(/\\/g, "/");
   // Windows 路径不区分大小写；macOS/Linux 默认区分大小写（APFS 大小写敏感）
-  return /Win/.test(navigator.platform)
-    ? na.toLowerCase() === nb.toLowerCase()
-    : na === nb;
+  const isWin =
+    (typeof navigator !== "undefined" && /Win/.test(navigator.platform)) ||
+    /^[A-Za-z]:\//.test(na) ||
+    /^[A-Za-z]:\//.test(nb);
+  return isWin ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
+/** 按路径查找已打开的标签 */
+export function findTabByPath(path: string): Tab | undefined {
+  return get(tabs).find((t) => t.path !== null && samePath(t.path, path));
 }

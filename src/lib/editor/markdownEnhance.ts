@@ -12,10 +12,10 @@
  *
  * 仅依赖 CodeMirror 核心 + autocomplete，无额外包。
  */
-import { EditorView, keymap } from "@codemirror/view";
-import { EditorSelection, Transaction } from "@codemirror/state";
+import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, keymap } from "@codemirror/view";
+import { EditorSelection, RangeSetBuilder, Transaction } from "@codemirror/state";
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
-import { bracketMatching } from "@codemirror/language";
+import { bracketMatching, syntaxTree } from "@codemirror/language";
 import {
   indentMore,
   indentLess,
@@ -306,7 +306,9 @@ const markdownShortcuts = EditorView.domEventHandlers({
     const k = e.key.toLowerCase();
     switch (k) {
       case "b":
+        if (e.shiftKey) return false;
         e.preventDefault();
+        e.stopPropagation();
         return wrapSelection(view, "**");
       case "i":
         e.preventDefault();
@@ -323,6 +325,82 @@ const markdownShortcuts = EditorView.domEventHandlers({
   },
 });
 
+/* ============================ 编辑区 mark 高亮装饰 ============================ */
+
+const MARK_DECORATION = Decoration.mark({ class: "cm-mark" });
+const WIKI_DECORATION = Decoration.mark({ class: "cm-wikilink" });
+const CODE_NODE_NAMES = new Set(["FencedCode", "CodeBlock", "InlineCode", "CodeText"]);
+
+function isInCodeNode(view: EditorView, pos: number): boolean {
+  let node: { name: string; parent: any } | null = syntaxTree(view.state).resolveInner(pos, 1);
+  while (node) {
+    if (CODE_NODE_NAMES.has(node.name)) return true;
+    node = node.parent;
+  }
+  return false;
+}
+
+function buildMarkDecorations(view: EditorView): DecorationSet {
+  const ranges: { from: number; to: number; deco: Decoration }[] = [];
+  const eqRe = /(?<!\\)(?<!=)==(?!=)(?!\s)([^\n]+?)(?<!\s)(?<!=)==(?!=)/g;
+  const htmlRe = /<mark\s*>([^\n]*?)<\/mark\s*>/gi;
+  const wikiRe = /(?<!!)\[\[([^\]\n]+?)\]\]/g;
+
+  for (const { from, to } of view.visibleRanges) {
+    const slice = view.state.sliceDoc(from, to);
+
+    eqRe.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = eqRe.exec(slice)) !== null) {
+      const absFrom = from + m.index;
+      if (!isInCodeNode(view, absFrom)) {
+        ranges.push({ from: absFrom, to: absFrom + m[0].length, deco: MARK_DECORATION });
+      }
+    }
+
+    htmlRe.lastIndex = 0;
+    while ((m = htmlRe.exec(slice)) !== null) {
+      const absFrom = from + m.index;
+      if (!isInCodeNode(view, absFrom)) {
+        ranges.push({ from: absFrom, to: absFrom + m[0].length, deco: MARK_DECORATION });
+      }
+    }
+
+    wikiRe.lastIndex = 0;
+    while ((m = wikiRe.exec(slice)) !== null) {
+      const absFrom = from + m.index;
+      if (!isInCodeNode(view, absFrom)) {
+        ranges.push({ from: absFrom, to: absFrom + m[0].length, deco: WIKI_DECORATION });
+      }
+    }
+  }
+
+  ranges.sort((a, b) => a.from - b.from || a.to - b.to);
+  const builder = new RangeSetBuilder<Decoration>();
+  let lastTo = -1;
+  for (const r of ranges) {
+    if (r.from < lastTo) continue;
+    builder.add(r.from, r.to, r.deco);
+    lastTo = r.to;
+  }
+  return builder.finish();
+}
+
+const markHighlightPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = buildMarkDecorations(view);
+    }
+    update(update: ViewUpdate) {
+      if (update.docChanged || update.viewportChanged) {
+        this.decorations = buildMarkDecorations(update.view);
+      }
+    }
+  },
+  { decorations: (v) => v.decorations },
+);
+
 /* ============================ 组合导出 ============================ */
 
 /** Markdown 编辑增强全家桶：作为 extension 数组挂到 EditorView */
@@ -330,12 +408,15 @@ export const markdownEnhancements = [
   closeBrackets(),
   bracketMatching(),
   continueList,
+  markHighlightPlugin,
   markdownShortcuts,
   keymap.of([
     { key: "Tab", run: indentMore },
     { key: "Shift-Tab", run: indentLess },
     // 注释
     { key: "Mod-/", run: toggleMdComment },
+    // 高亮标黄
+    { key: "Mod-Shift-h", run: (v) => wrapSelection(v, "==") },
     // 标题 H1~H6
     { key: "Mod-1", run: (v) => setHeading(v, 1) },
     { key: "Mod-2", run: (v) => setHeading(v, 2) },

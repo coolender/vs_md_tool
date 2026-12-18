@@ -66,6 +66,19 @@ export async function openFile(): Promise<OpenResult | null> {
   return openFileBrowser();
 }
 
+/** 打开文件夹选择框（用于关联源代码库或工作区目录） */
+export async function openDirectory(
+  title = "选择源代码库或文件夹",
+): Promise<string | null> {
+  if (!isTauri) return null;
+  const picked = await openDialog({
+    directory: true,
+    multiple: false,
+    title,
+  });
+  return typeof picked === "string" && picked.trim() ? picked : null;
+}
+
 /** 读取指定路径文件内容（用于最近文件、二次双击打开等） */
 export async function readTextFile(path: string): Promise<string> {
   if (isTauri) {

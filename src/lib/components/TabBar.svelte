@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tabs, activeId, switchTab, closeTab, closeOthers, closeAll, openNew, openFileInTab } from "../stores/doc.ts";
+  import { tabs, activeId, switchTab, closeTab, closeOthers, closeAll, openNew, openFileInTab, reopenLastClosedTab, hasClosedTabs } from "../stores/doc.ts";
   import { recentFiles } from "../stores/recent.ts";
   import { isTauri, readTextFile } from "../tauri/fs.ts";
   import { t, tr } from "../i18n/index.ts";
@@ -58,6 +58,11 @@
     void closeAll();
   }
 
+  function reopenClosedClick() {
+    ctxMenuId = null;
+    void reopenLastClosedTab();
+  }
+
   function closeThisClick() {
     const id = ctxMenuId;
     ctxMenuId = null;
@@ -87,6 +92,13 @@
       <span
         class="close"
         on:click={(e) => close(e, tab.id)}
+        on:keydown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            e.stopPropagation();
+            void closeTab(tab.id);
+          }
+        }}
         role="button"
         tabindex="-1"
         title={tr("tab.close")}
@@ -103,6 +115,7 @@
       on:click|stopPropagation
       on:contextmenu|preventDefault|stopPropagation
       role="menu"
+      tabindex="-1"
     >
       <button class="ctx-item" on:click={closeThisClick} role="menuitem">
         <span class="ctx-key">×</span>
@@ -116,6 +129,10 @@
         <span class="ctx-key"></span>
         <span>{$t("tab.closeAll")}</span>
       </button>
+      <button class="ctx-item" on:click={reopenClosedClick} disabled={!$hasClosedTabs} role="menuitem">
+        <span class="ctx-key">↺</span>
+        <span>{$t("tab.reopenClosed")}</span>
+      </button>
     </div>
   {/if}
 
@@ -124,13 +141,19 @@
       ▾
     </button>
     {#if showRecent}
-      <div class="recent-menu" role="menu" on:click|stopPropagation>
+      <div
+        class="recent-menu"
+        role="menu"
+        tabindex="-1"
+        on:click|stopPropagation
+        on:keydown={(e) => { if (e.key === "Escape") showRecent = false; }}
+      >
         <div class="recent-head">{$t("tab.recent")}</div>
         {#if $recentFiles.length === 0}
           <div class="recent-empty">{$t("toolbar.recent.empty")}</div>
         {:else}
           {#each $recentFiles.slice(0, 12) as f}
-            <button class="recent-item" on:click={() => reopen(f.path)} title={f.path}>
+            <button class="recent-item" role="menuitem" on:click={() => reopen(f.path)} title={f.path}>
               {f.name}
             </button>
           {/each}
@@ -289,9 +312,13 @@
     color: var(--fg-soft);
     text-align: left;
   }
-  .ctx-item:hover {
+  .ctx-item:hover:not(:disabled) {
     background: var(--accent);
     color: #fff;
+  }
+  .ctx-item:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
   .ctx-key {
     display: inline-block;

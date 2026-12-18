@@ -60,6 +60,16 @@
 .prose a:hover {
   text-decoration: underline;
 }
+.prose a.wiki-link {
+  background: var(--accent-soft);
+  padding: 0.05em 0.28em;
+  border-radius: 3px;
+  border-bottom: 1px dashed var(--accent);
+}
+.prose a.wiki-link:hover {
+  text-decoration: none;
+  border-bottom-style: solid;
+}
 
 /* 强调 */
 .prose strong {
@@ -70,6 +80,12 @@
 }
 .prose del {
   color: var(--fg-muted);
+}
+.prose mark {
+  background: var(--mark-bg);
+  color: var(--mark-fg);
+  padding: 0.08em 0.25em;
+  border-radius: var(--radius-sm);
 }
 
 /* 列表 */
@@ -181,6 +197,10 @@
   max-width: 100%;
   height: auto;
   border-radius: var(--radius-sm);
+  cursor: zoom-in;
+}
+.prose a img {
+  cursor: pointer;
 }
 
 /* KaTeX 公式 */
@@ -202,4 +222,228 @@
 .prose .mermaid svg {
   max-width: 100%;
   height: auto;
+  cursor: zoom-in;
+}
+
+/* 代码块工具条（语言角标 + 折行 + 复制） */
+.prose .code-block {
+  position: relative;
+  margin: 0 0 1em;
+  border-radius: var(--radius);
+  background: var(--code-bg);
+  border: 1px solid var(--border-soft);
+  overflow: hidden;
+}
+.prose .code-block > pre {
+  margin: 0;
+  border-radius: 0;
+}
+.prose .code-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.25rem 0.65rem;
+  background: color-mix(in srgb, var(--bg-soft) 75%, var(--border-soft));
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 11px;
+  color: var(--fg-muted);
+  user-select: none;
+}
+.prose .code-lang {
+  font-family: var(--font-mono);
+  text-transform: lowercase;
+}
+.prose .code-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.prose .code-btn {
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-size: 11px;
+  color: var(--fg-soft);
+  background: transparent;
+  cursor: pointer;
+}
+.prose .code-btn:hover,
+.prose .code-btn.active {
+  background: var(--bg);
+  color: var(--fg);
+}
+.prose .code-block.wrapped pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.prose .code-block.wrapped code {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* YAML Frontmatter 折叠卡片 */
+.prose details.frontmatter {
+  margin: 0 0 1.2em;
+  padding: 0.5rem 0.85rem;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+  font-size: 13px;
+}
+.prose details.frontmatter summary {
+  cursor: pointer;
+  color: var(--fg-soft);
+  font-weight: 600;
+  user-select: none;
+}
+.prose .fm-list {
+  margin: 0.55rem 0 0.1rem;
+  display: grid;
+  gap: 0.25rem;
+}
+.prose .fm-row {
+  display: grid;
+  grid-template-columns: minmax(90px, auto) 1fr;
+  gap: 0.75rem;
+}
+.prose .fm-row dt {
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.prose .fm-row dd {
+  margin: 0;
+  color: var(--fg);
+  word-break: break-word;
+}
+
+/* Callout 提示块 */
+.prose blockquote.callout {
+  margin: 0 0 1em;
+  padding: 0.7rem 1rem;
+  border-radius: var(--radius-sm);
+  border-left: 4px solid var(--callout-color, var(--accent));
+  background: var(--callout-bg, var(--bg-soft));
+  color: var(--reading-fg);
+}
+.prose .callout-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 0.95em;
+  margin-bottom: 0.35em;
+  color: var(--callout-color, var(--accent));
+}
+.prose blockquote.callout.callout-note {
+  --callout-color: #0969da;
+  --callout-bg: rgba(9, 105, 218, 0.08);
+}
+.prose blockquote.callout.callout-tip {
+  --callout-color: #1a7f37;
+  --callout-bg: rgba(26, 127, 55, 0.08);
+}
+.prose blockquote.callout.callout-important {
+  --callout-color: #8250df;
+  --callout-bg: rgba(130, 80, 223, 0.08);
+}
+.prose blockquote.callout.callout-warning {
+  --callout-color: #9a6700;
+  --callout-bg: rgba(154, 103, 0, 0.1);
+}
+.prose blockquote.callout.callout-caution {
+  --callout-color: #cf222e;
+  --callout-bg: rgba(207, 34, 46, 0.08);
+}
+[data-theme="dark"] .prose blockquote.callout.callout-note {
+  --callout-color: #58a6ff;
+  --callout-bg: rgba(88, 166, 255, 0.12);
+}
+[data-theme="dark"] .prose blockquote.callout.callout-tip {
+  --callout-color: #3fb950;
+  --callout-bg: rgba(63, 185, 80, 0.12);
+}
+[data-theme="dark"] .prose blockquote.callout.callout-important {
+  --callout-color: #a371f7;
+  --callout-bg: rgba(163, 113, 247, 0.12);
+}
+[data-theme="dark"] .prose blockquote.callout.callout-warning {
+  --callout-color: #d29922;
+  --callout-bg: rgba(210, 153, 34, 0.14);
+}
+[data-theme="dark"] .prose blockquote.callout.callout-caution {
+  --callout-color: #f85149;
+  --callout-bg: rgba(248, 81, 73, 0.12);
+}
+
+/* 阅读区页内查找高亮 */
+.prose mark.preview-find-hit {
+  background: rgba(255, 196, 0, 0.45);
+  color: inherit;
+  padding: 0;
+  border-radius: 2px;
+}
+.prose mark.preview-find-hit.current {
+  background: #ff8c00;
+  color: #fff;
+  outline: 2px solid #ff6b00;
+}
+
+/* 无侵入伴生批注 & 三色 X 光导读叠加层 */
+.prose mark.vsm-overlay-hl {
+  padding: 0.05em 0.18em;
+  border-radius: 3px;
+  color: inherit;
+}
+.prose mark.vsm-hl-yellow {
+  background: rgba(250, 204, 21, 0.36);
+}
+.prose mark.vsm-hl-blue {
+  background: rgba(59, 130, 246, 0.22);
+}
+.prose mark.vsm-hl-red {
+  background: rgba(239, 68, 68, 0.22);
+}
+.prose .vsm-sidecar-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 2px;
+  padding: 0 3px;
+  font-size: 11px;
+  line-height: 1.2;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  cursor: pointer;
+  vertical-align: super;
+}
+
+/* Mermaid AI 修复与改图按钮（默认 AI 关闭时完全隐藏） */
+.prose .mermaid,
+.prose .mermaid-error {
+  position: relative;
+}
+.prose .mermaid-ai-edit-btn,
+.prose .mermaid-fix-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  color: var(--accent);
+  cursor: pointer;
+  box-shadow: var(--shadow);
+}
+.prose .mermaid .mermaid-ai-edit-btn {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.prose .mermaid:hover .mermaid-ai-edit-btn {
+  opacity: 1;
+}
+html:not([data-ai-enabled="true"]) .prose .mermaid-ai-edit-btn,
+html:not([data-ai-enabled="true"]) .prose .mermaid-fix-btn {
+  display: none !important;
 }

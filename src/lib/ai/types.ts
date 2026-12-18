@@ -1,0 +1,169 @@
+export type AiProtocol = "openai" | "anthropic" | "openai-responses";
+export type AiAuthMode = "auto" | "bearer" | "x-api-key";
+export type CcLiveSource = "" | "claude" | "codex";
+export type SelectionPopoverMode = "auto" | "alt" | "off";
+
+export interface DetectedCcTarget {
+  source: "claude" | "codex";
+  label: string;
+  mode: "proxy" | "direct";
+  protocol: AiProtocol;
+  authMode: AiAuthMode;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  maskedKey: string;
+  apiKey: string;
+}
+
+export interface CcSwitchDetectResult {
+  ccSwitchInstalled: boolean;
+  localProxyEnabled: boolean;
+  targets: DetectedCcTarget[];
+}
+
+export interface AiProfile {
+  id: string;
+  name: string;
+  presetId: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  visionModel?: string;
+  protocol?: AiProtocol;
+  authMode?: AiAuthMode;
+  liveSource?: CcLiveSource;
+}
+
+export interface AiResponseMeta {
+  model?: string;
+  elapsedMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+}
+
+export interface AiShortcuts {
+  togglePanel: string;
+  inlineEdit: string;
+  smartPaste: string;
+  toggleGhost: string;
+}
+
+export interface CustomPrompt {
+  id: string;
+  name: string;
+  prompt: string;
+  target: "chat" | "selection" | "rewrite";
+}
+
+export interface AiConfig {
+  enabled: boolean; // 默认 false：未启用时完全静默
+  activeProfileId: string;
+  profiles: AiProfile[];
+  proxyUrl: string;
+  selectionPopover: boolean;
+  selectionPopoverMode?: SelectionPopoverMode;
+  ghostCompletion: boolean;
+  sidecarAnnotations: boolean;
+  persistHistory?: boolean;
+  panelWidth: number;
+  inputHeight?: number;
+  customPrompts: CustomPrompt[];
+  shortcuts?: AiShortcuts;
+  /** 按文档所在目录（或 __global__）记忆关联的源码仓库/目录路径 */
+  linkedRepos?: Record<string, string[]>;
+  /** 启动外部编程工具时是否默认使用只读分析模式（防误改/误删源码） */
+  codingToolReadOnly?: boolean;
+}
+
+export interface ExternalToolInfo {
+  id: "claude" | "codex" | "gemini" | "opencode" | "cursor" | "vscode" | "terminal";
+  name: string;
+  kind: "cli" | "ide" | "terminal";
+  available: boolean;
+  resolved_path: string;
+}
+
+export type ChatRole = "user" | "assistant" | "system";
+
+export interface MindmapNodeLink {
+  label: string;
+  target: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: ChatRole;
+  content: string;
+  streaming?: boolean;
+  error?: string;
+  mindmapLinks?: MindmapNodeLink[];
+  meta?: AiResponseMeta;
+  createdAt: number;
+}
+
+export type XRayCategory = "conclusion" | "definition" | "pitfall";
+
+export interface XRayItem {
+  category: XRayCategory;
+  quote: string;
+  note: string;
+}
+
+export interface QuizQuestion {
+  question: string;
+  options: string[];
+  answerIndex: number;
+  explanation: string;
+  headingId?: string;
+  line?: number;
+}
+
+export type SidecarColor = "yellow" | "blue" | "red";
+
+export interface SidecarAnnotation {
+  id: string;
+  quote: string;
+  color: SidecarColor;
+  note: string;
+  createdAt: number;
+  kind: "user" | "ai";
+}
+
+export interface DiffProposal {
+  from: number;
+  to: number;
+  original: string;
+  proposed: string;
+  streaming: boolean;
+  promptLabel: string;
+  error?: string;
+}
+
+export interface AiActionDispatch {
+  action:
+    | "ask"
+    | "explain"
+    | "translate"
+    | "diagram"
+    | "docVsCode"
+    | "mindmap"
+    | "xray"
+    | "quiz"
+    | "lens"
+    | "handoff";
+  selection?: string;
+  prompt?: string;
+  lens?: "architect" | "newbie" | "editor";
+}
+
+export interface DocAiSession {
+  version: 1;
+  docPath?: string;
+  updatedAt: number;
+  messages: ChatMessage[];
+  quizItems: QuizQuestion[];
+  quizAnswers: Record<number, number>;
+  xrayItems: XRayItem[];
+}

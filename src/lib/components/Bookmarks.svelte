@@ -89,7 +89,13 @@
     ☰
   </button>
   {#if showMenu}
-    <div class="menu" role="menu" on:click|stopPropagation>
+    <div
+      class="menu"
+      role="menu"
+      tabindex="-1"
+      on:click|stopPropagation
+      on:keydown={(e) => { if (e.key === "Escape") showMenu = false; }}
+    >
       <input
         class="filter"
         type="text"
@@ -103,10 +109,12 @@
         {#each groups as [group, items]}
           <div class="group-head">{group}</div>
           {#each items as b}
-            <button class="item" on:click={() => open(b.path)} title={b.path}>
-              <span class="name">{b.name}</span>
-              <span class="rm" on:click|stopPropagation={() => removeBookmark(b.path)}>×</span>
-            </button>
+            <div class="item-row">
+              <button type="button" class="item" role="menuitem" on:click={() => open(b.path)} title={b.path}>
+                <span class="name">{b.name}</span>
+              </button>
+              <button type="button" class="rm" on:click|stopPropagation={() => removeBookmark(b.path)} title={tr("bookmark.remove")}>×</button>
+            </div>
           {/each}
         {/each}
       {/if}
@@ -175,11 +183,21 @@
     color: var(--fg-muted);
     font-size: 12px;
   }
+  .item-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border-radius: 4px;
+    padding-right: 4px;
+  }
+  .item-row:hover {
+    background: var(--bg-soft);
+  }
   .item {
     display: flex;
     align-items: center;
-    gap: 6px;
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     text-align: left;
     padding: 0.3rem 0.6rem;
     font-size: 12.5px;
@@ -187,7 +205,6 @@
     border-radius: 4px;
   }
   .item:hover {
-    background: var(--bg-soft);
     color: var(--fg);
   }
   .name {

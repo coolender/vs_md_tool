@@ -4,6 +4,9 @@ import taskLists from "markdown-it-task-lists";
 import katexPlugin from "@vscode/markdown-it-katex";
 import { createHighlighter, type Highlighter } from "shiki";
 import { theme } from "../theme/theme.ts";
+import { markPlugin } from "./markPlugin.ts";
+import { calloutAndFrontmatterPlugin } from "./calloutPlugin.ts";
+import { wikiLinkPlugin } from "./wikiLinkPlugin.ts";
 
 /**
  * Markdown 解析器（单例）。
@@ -111,6 +114,33 @@ md.use(anchor, {
 // 任务列表
 md.use(taskLists, { enabled: true, label: true });
 
+// 高亮标黄（==文本== 与 <mark>文本</mark>）
+md.use(markPlugin);
+
+// YAML Frontmatter 与 GitHub/Obsidian Callout 提示块
+md.use(calloutAndFrontmatterPlugin);
+
+// 双向链接 [[文档名]] / [[文档名|别名]]
+md.use(wikiLinkPlugin);
+
+// 为块级元素注入源码行号 data-line（供分栏按行锚点同步与任务列表回写）
+const LINE_TOKEN_TYPES = new Set([
+  "heading_open",
+  "paragraph_open",
+  "blockquote_open",
+  "list_item_open",
+  "table_open",
+  "hr",
+]);
+md.core.ruler.push("inject_source_line", (state) => {
+  for (const token of state.tokens) {
+    if (token.map && LINE_TOKEN_TYPES.has(token.type)) {
+      token.attrSet("data-line", String(token.map[0]));
+    }
+  }
+  return false;
+});
+
 // KaTeX 数学公式（$...$ 行内，$$...$$ 块级）
 md.use(katexPlugin.default ?? katexPlugin, {
   throwOnError: false,
@@ -168,31 +198,56 @@ const defaultFence = md.renderer.rules.fence!.bind(md.renderer.rules);
 md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   const token = tokens[idx];
   const info = token.info.trim();
+  const lineAttr = token.map ? ` data-line="${token.map[0]}"` : "";
   if (info === "mermaid") {
     const source = token.content;
-    return `<div class="mermaid" data-source="${escapeAttr(source)}">${escapeHtml(source)}</div>`;
+    return `<div class="mermaid"${lineAttr} data-source="${escapeAttr(source)}">${escapeHtml(source)}</div>`;
   }
-  return defaultFence(tokens, idx, options, env, self);
+  const lang = info.split(/\s+/)[0] || "";
+  const preHtml = defaultFence(tokens, idx, options, env, self);
+  return `<div class="code-block" data-lang="${escapeAttr(lang)}"${lineAttr}><div class="code-toolbar"><span class="code-lang">${escapeHtml(lang || "text")}</span><div class="code-actions"><button type="button" class="code-btn code-wrap-btn" title="Wrap">↩</button><button type="button" class="code-btn code-copy-btn" title="Copy">Copy</button></div></div>${preHtml}</div>`;
 };
 
 export { md };
 
-/** 从 tokens 抽取标题大纲（含源码行号） */
+/** 从 tokens 抽取标题大纲（含源码行号），复用 markdown-it-anchor 生成的唯一 id */
 export function extractOutline(src: string) {
   const tokens = md.parse(src, {});
   const items: { level: number; text: string; id: string; line: number }[] = [];
+  const seenIds = new Set<string>();
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (t.type === "heading_open") {
       const level = Number(t.tag.slice(1));
       const inline = tokens[i + 1];
-      const text = inline?.content ?? "";
-      const id = slugifyHeading(text);
+      const text = extractInlinePlainText(inline) || (inline?.content ?? "");
       const line = t.map ? t.map[0] : 0;
+      let id = t.attrGet("id") || slugifyHeading(text) || `h-${line}`;
+      if (seenIds.has(id)) {
+        let suffix = 1;
+        while (seenIds.has(`${id}-${suffix}`)) suffix++;
+        id = `${id}-${suffix}`;
+      }
+      seenIds.add(id);
       items.push({ level, text, id, line });
     }
   }
   return items;
+}
+
+function extractInlinePlainText(inline?: {
+  children?: { type: string; content: string }[] | null;
+}): string {
+  if (!inline?.children) return "";
+  let out = "";
+  for (const child of inline.children) {
+    if (child.type === "text" || child.type === "code_inline") {
+      out += child.content;
+    } else if (child.type === "softbreak" || child.type === "hardbreak") {
+      out += " ";
+    }
+  }
+  return out.trim();
 }
 
 function slugifyHeading(s: string): string {

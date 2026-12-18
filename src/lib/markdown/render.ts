@@ -1,5 +1,6 @@
 import { md, ensureHighlighter, setDocDir } from "./parser.ts";
 import { theme } from "../theme/theme.ts";
+import { resolveRelativeFromDir, safeDecodeURIComponent } from "../utils.ts";
 
 /**
  * 渲染流水线：
@@ -59,15 +60,6 @@ async function getConvertFileSrc() {
 
 const REMOTE_RE = /^(https?:|data:|blob:|asset:)/i;
 
-/** 解析相对路径：基于当前文档所在目录 */
-function resolveRelative(docDir: string | null, rel: string): string | null {
-  if (!docDir) return null;
-  // Windows：拼接目录 + 相对路径
-  const sep = docDir.includes("\\") ? "\\" : "/";
-  const base = docDir.replace(/[\\/]+$/, "");
-  return base + sep + rel.replace(/^\.\//, "");
-}
-
 /** 异步把容器内本地图片 src 改写为 asset 协议 URL */
 async function rewriteLocalImages(container: HTMLElement, docDir: string | null) {
   if (!isTauriEnv()) return;
@@ -75,15 +67,16 @@ async function rewriteLocalImages(container: HTMLElement, docDir: string | null)
   if (imgs.length === 0) return;
   const convert = await getConvertFileSrc();
   for (const img of imgs) {
-    let src = img.getAttribute("src") ?? "";
-    if (!src || REMOTE_RE.test(src)) continue;
+    const rawSrc = img.getAttribute("src") ?? "";
+    if (!rawSrc || REMOTE_RE.test(rawSrc)) continue;
+    const src = safeDecodeURIComponent(rawSrc);
     let abs: string | null = null;
     if (/^[A-Za-z]:[\\/]/.test(src)) {
       abs = src; // Windows 绝对
     } else if (src.startsWith("/")) {
       abs = src; // POSIX 绝对（Tauri 会处理）
-    } else {
-      abs = resolveRelative(docDir, src);
+    } else if (docDir) {
+      abs = resolveRelativeFromDir(docDir, src);
     }
     if (abs) {
       try {
@@ -146,15 +139,39 @@ export async function renderTo(
         // 用 innerHTML 会让含 HTML 的恶意源码（如 <img onerror=...>）被解析执行。
         n.textContent = src;
         await mod.default.run({ nodes: [n] });
+
+        const hasSvg = Boolean(n.querySelector("svg")) && !n.querySelector(".error-icon");
+        if (hasSvg) {
+          const editBtn = document.createElement("button");
+          editBtn.type = "button";
+          editBtn.className = "mermaid-ai-edit-btn";
+          editBtn.textContent = "✨ 改图";
+          editBtn.title = "使用 AI 修改此 Mermaid 图表";
+          n.appendChild(editBtn);
+        } else {
+          n.setAttribute("data-error", "Mermaid 渲染出现语法错误");
+          n.className = "mermaid-error";
+          const fixBtn = document.createElement("button");
+          fixBtn.type = "button";
+          fixBtn.className = "mermaid-fix-btn";
+          fixBtn.textContent = "✨ AI 一键修复语法";
+          n.appendChild(fixBtn);
+        }
       } catch (e) {
         console.error("[render] Mermaid 渲染失败:", e, "\n源码:\n", src);
         // 错误兜底：转义源码后再注入，避免 XSS
         n.textContent = `Mermaid 渲染失败:\n${src}`;
         n.className = "mermaid-error";
+        n.setAttribute("data-error", String(e));
         n.setAttribute(
           "style",
           "color:var(--danger, #d33);padding:0.6em;border:1px dashed currentColor;border-radius:4px;white-space:pre-wrap",
         );
+        const fixBtn = document.createElement("button");
+        fixBtn.type = "button";
+        fixBtn.className = "mermaid-fix-btn";
+        fixBtn.textContent = "✨ AI 一键修复语法";
+        n.appendChild(fixBtn);
       }
     }
   }

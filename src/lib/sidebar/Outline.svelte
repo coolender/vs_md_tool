@@ -1,15 +1,26 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { outline, activeHeadingId } from "../stores/outline.ts";
   import { t } from "../i18n/index.ts";
 
   // props
   export let onJump: (id: string) => void = () => {};
 
+  let listEl: HTMLElement;
+
   // 缩进层级
   const indent = (level: number) => (level - 1) * 12;
+
+  // 当前活动标题变化时，确保其在长列表视口内可见
+  $: if (listEl && $activeHeadingId !== undefined) {
+    void $outline;
+    tick().then(() => {
+      listEl?.querySelector("li.active")?.scrollIntoView({ block: "nearest" });
+    });
+  }
 </script>
 
-<div class="outline">
+<div class="outline" bind:this={listEl}>
   <div class="outline-head">{$t("sidebar.outline")}</div>
   {#if $outline.length === 0}
     <div class="empty">{$t("doc.emptyHeading")}</div>
@@ -87,13 +98,17 @@
   }
   .lv-1 { font-weight: 600; color: var(--fg); }
   .lv-1 .dot { background: var(--accent); }
-  /* 当前阅读位置高亮：左侧色条 + 加粗 */
+  /* 当前阅读位置高亮：左侧色条 + 高亮背景 + 加粗 */
   li.active {
-    background: var(--bg-soft);
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 0 var(--accent);
   }
   li.active .outline-btn {
     color: var(--fg);
     font-weight: 600;
+  }
+  li.active .outline-btn:hover {
+    background: transparent;
   }
   li.active .dot {
     background: var(--accent);

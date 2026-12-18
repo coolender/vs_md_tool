@@ -109,9 +109,9 @@ Run `VsMReader_0.1.0_x64-setup.exe`, follow the wizard (no admin rights needed),
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Toolbar**: New / Open (with recent files) / Save / Save As / Export HTML / Undo ↶ / Redo ↷ / current filename & modified mark (●) / three-mode switch / theme switch / language switch / Settings ⚙ / `.md` association.
-- **Tab bar**: Multiple files open as independent tabs; the ▾ on the right is also the recent-files list; `+` creates a new tab.
-- **Sidebar**: Two tabs — **Outline** (auto-extracted heading tree, click to jump) and **Files** (browse the current document's directory tree).
+- **Toolbar**: New / Open (with recent files) / Save / Save As / Export (HTML / PDF print / Word `.docx` / Copy for WeChat MP) / Back ‹ Forward › / Undo ↶ / Redo ↷ / current filename & modified mark (●) / three-mode switch / theme switch / language switch / Bookmarks / AI Assistant (optional, hidden until enabled) / Settings ⚙ / `.md` association.
+- **Tab bar**: Multiple files open as independent tabs (with right-click Reopen Closed Tab); the ▾ on the right is also the recent-files list; `+` creates a new tab.
+- **Sidebar** (drag-resizable): Four tabs — **Outline** (heading tree jump & scroll sync), **Files** (directory browser), **Search** (`Ctrl+Shift+F` folder full-text & code search), and **Backlinks** (pages referencing the current document via `[[WikiLink]]` or Markdown links).
 - **Main area**: Shows "editor + preview" or one of them, depending on the mode.
 - **Status bar**: Char count / line count / reading time (click to toggle items), file path on the right; a red ⚠ appears on the left when auto-save fails.
 
@@ -161,6 +161,7 @@ VsMReader ships a full set of Markdown editing enhancements.
 | `Ctrl+B` | **bold** `**…**` | Press again to toggle off (idempotent) |
 | `Ctrl+I` | *italic* `*…*` | Press again to toggle off |
 | `` Ctrl+` `` | `inline code` | Press again to toggle off |
+| `Ctrl+Shift+H` | ==highlight== `==…==` | Toggle `==…==`; preview renders both `==text==` and `<mark>` |
 | `Ctrl+K` | Insert link | No selection: inserts `[](https://)` with cursor in `[]`; with selection: `[selected](https://)` with cursor on the URL |
 
 > Key point: it **wraps the selection**, never replaces — so no characters are lost.
@@ -247,11 +248,21 @@ VsMReader auto-converts local paths into loadable internal-protocol URLs; images
 
 #### 6.5 Task lists
 
-`- [ ]` unchecked, `- [x]` checked — rendered as readable checkbox style.
+`- [ ]` unchecked, `- [x]` checked — rendered as readable checkboxes; **clickable directly in Preview to write back to the source**.
 
-#### 6.6 Export HTML
+#### 6.6 Callouts, YAML Frontmatter & Highlights
 
-`Ctrl+Shift+E` or the toolbar "Export" button renders the current document into a **standalone, shareable HTML file**: inlined CSS (with light/dark theme variables, prose typography, KaTeX styles), code highlighting with inlined styles, Mermaid exported as inline SVG. Opens and views without any dependency.
+- Supports GitHub / Obsidian Callouts (`> [!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]`) and collapsible YAML Frontmatter cards.
+- Supports `==highlight==` and balanced `<mark>highlight</mark>` rendering.
+- Images and Mermaid diagrams open in a click-to-zoom lightbox; code blocks include language badges, line wrap toggle, and one-click copy.
+
+#### 6.7 Multi-format export & WeChat rich-text copy
+
+Via the Toolbar Export button and dropdown:
+- **Export HTML** (`Ctrl+Shift+E`): standalone single-file HTML with inlined CSS, theme tokens, Shiki code highlighting, KaTeX styles, Mermaid SVG, and Base64 local images.
+- **Export PDF / Print** (`Ctrl+P`): dedicated print stylesheet.
+- **Export Word (`.docx`)**: zero-dependency OOXML generator preserving headings, inline styles/highlights/code, blockquotes, fenced code blocks, tables, and external links.
+- **Copy for WeChat MP**: copies inline-styled rich HTML to the clipboard ready to paste into the WeChat Official Account editor.
 
 ---
 
@@ -313,7 +324,12 @@ VsMReader is built around "never lose content while editing".
 - Browse the file list of the current document's directory; clicking a `.md` opens it in a new tab.
 - Navigate up to parent dirs and down into subdirs.
 
-#### 8.3 Favorites (bookmarks)
+#### 8.3 Folder search & Backlinks (lightweight knowledge base)
+
+- **Folder search** (`Ctrl+Shift+F`): native Rust scanner across the workspace folder (with parent-dir expansion and optional code-file matching).
+- **WikiLinks `[[Note]]`**: supports `[[Note]]`, `[[Note|Alias]]`, `[[Note#Heading]]`, `[[#Heading]]`; clicking opens matching tabs/files or prompts to create new notes, while the **Backlinks** sidebar tab lists every incoming `[[WikiLink]]` and Markdown link.
+
+#### 8.4 Favorites (bookmarks)
 
 - The toolbar's bookmark button **favorites the current document**, with grouping support.
 - Favorites persist across sessions; filterable by name/path.
@@ -341,10 +357,23 @@ When clicking a link in the **read/preview area**:
 
 - **External links** (http/https/mailto, etc.) → opened with the **system default browser**, not in-app (which would blank-screen).
 - **In-document anchors** (`#heading`) → scroll to the heading.
+- **Local Markdown links** (relative paths, `file://`, folders) → open directly inside VsMReader or switch to already-open tabs (with `#heading` jump and `Alt+←`/`Alt+→` history navigation).
+- **WikiLinks** (`[[Note]]`) → resolve in workspace or offer one-click note creation.
 
 ---
 
-### 12. Shortcut cheat sheet
+### 12. Optional AI Copilot & CC Switch Integration (Silent by Default)
+
+Disabled by default (`enabled: false`, zero network requests, zero AI UI loaded). Enable in **Settings → AI Assistant**:
+
+- **Multi-protocol + Native CC Switch**: supports OpenAI Chat (`/v1/chat/completions`), Anthropic Messages (`/v1/messages`), and OpenAI Responses (`/v1/responses`), with one-click CC Switch detection & Live Follow (syncs Claude Code / Codex provider switches automatically) and automatic loopback proxy bypass (`no_proxy` for `127.0.0.1` / `localhost`).
+- **AI Drawer** (`Ctrl+J`): single-doc (with query-aware BM25 section recall on long documents) / **Linked Source Repos** (`📂 关联源码` remembers linked codebases per document folder for "Current Doc + Linked Codebase" Q&A, `@file` source code attachment filtering, and enhanced doc-vs-code check) / multi-tab / folder RAG Q&A, TL;DR summaries, clickable Mermaid mindmaps, 3-color X-Ray highlights (with solidify to `==mark==`), folder guide + broken link audit, persona lenses, Feynman quizzes, non-intrusive sidecar notes, per-document auto-persistence (without touching original files), one-click Save/Export as `.md`, and per-response model/latency/token stats.
+- **External Coding Tool Handoff** (`🚀 编程工具` / Selection `🚀 深挖`): lazily detects installed Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor, VS Code, and system terminal, then opens the tool in your linked repo directory with a pre-built context prompt (current doc, heading, excerpt, and question) copied to clipboard and passed cleanly via UTF-8 prompt file — zero embedded agent runtime bloat; defaults to **Read-Only Analysis Mode** (`--permission-mode plan` / `--sandbox read-only` + prompt guardrail) and skips `.env`, secret/credential configs, and private keys during repo scanning.
+- **Editor AI Tools**: selection popover with red/green inline Diff preview (supports Auto / `Alt`-held / Off modes, plus in-popover per-doc or session mute and auto-dismiss on `Esc`/copy/scroll), `/ai <instruction>` slash rewrite, `Ctrl+Shift+A` inline prompt, `Ctrl+Shift+V` smart paste (vision OCR / text cleanup), `Alt+\` ghost completion, Mermaid syntax auto-fix/AI edit, and customizable AI shortcuts.
+
+---
+
+### 13. Shortcut cheat sheet
 
 | Shortcut | Function |
 |----------|----------|
@@ -353,30 +382,38 @@ When clicking a link in the **read/preview area**:
 | `Ctrl+S` | Save |
 | `Ctrl+Shift+S` | Save As |
 | `Ctrl+Shift+E` | Export HTML |
+| `Ctrl+P` | Export PDF / Print |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
 | `Ctrl+W` | Close current tab |
+| `Ctrl+Shift+T` | Reopen closed tab / Table template (in editor) |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Switch tab |
+| `Alt+←` / `Alt+→` | Navigation back / forward |
 | `Ctrl+\` | Split ↔ Edit |
 | `Ctrl+Shift+\` | Split ↔ Read |
 | `Ctrl+B` | Toggle sidebar / Bold (in editor) |
 | `Ctrl+I` | Italic |
+| `Ctrl+Shift+H` | ==Highlight== |
 | `` Ctrl+` `` | Inline code |
 | `Ctrl+K` | Insert link |
 | `Ctrl+1`~`Ctrl+6` | Heading H1~H6 |
 | `Ctrl+8` | Horizontal rule |
-| `Ctrl+Shift+T` | Table template |
 | `Ctrl+/` | Comment |
 | `Ctrl+D` | Delete current line |
 | `Alt+↑`/`Alt+↓` | Move line |
 | `Shift+Alt+↑`/`Shift+Alt+↓` | Duplicate line |
 | `Tab` / `Shift+Tab` | Indent / Outdent |
-| `Ctrl+F` | Find |
+| `Ctrl+F` | Find (Editor & Reading view) |
+| `Ctrl+Shift+F` | Folder full-text search |
+| `Ctrl+J` | Toggle AI drawer (when AI enabled) |
+| `Ctrl+Shift+A` | Inline AI rewrite (when AI enabled) |
+| `Ctrl+Shift+V` | Smart Paste / Vision OCR (when AI enabled) |
+| `Alt+\` | Toggle ghost completion (when AI enabled) |
 
 > On macOS, `Ctrl` corresponds to `Cmd`.
 
 ---
 
-### 13. FAQ
+### 14. FAQ
 
 **Q: Double-click .md doesn't work?**
 A: On Windows, first click the `.md` button in VsMReader to register the association, then check "Always use VsMReader to open .md" once in system "Open with" (see Section 1). On macOS, installing the `.dmg` makes double-clicking `.md` use the system file association — no button needed.
@@ -404,7 +441,7 @@ A: Very large files (>100KB) render slowly in real time — switch to "Edit" mod
 
 ---
 
-### 14. Tech stack
+### 15. Tech stack
 
 - **Frontend**: Svelte 5 + TypeScript + Vite, CodeMirror 6 editor, markdown-it + Shiki + KaTeX + Mermaid rendering.
 - **Backend**: Tauri 2 (Rust): single instance, window-state memory, file association, local file I/O.
@@ -412,7 +449,7 @@ A: Very large files (>100KB) render slowly in real time — switch to "Edit" mod
 
 ---
 
-### 15. Release process
+### 16. Release process
 
 This project ships prebuilt binaries via Releases:
 

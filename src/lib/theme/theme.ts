@@ -15,6 +15,9 @@ function resolve(mode: ThemeMode): "light" | "dark" {
   return mode === "system" ? getSystemPref() : mode;
 }
 
+/** 实际生效的亮/暗主题（跟随 system 变化实时更新） */
+export const resolvedTheme = writable<"light" | "dark">(resolve("system"));
+
 function createThemeStore() {
   let initial: ThemeMode = "system";
   if (isBrowser) {
@@ -34,6 +37,7 @@ function createThemeStore() {
     const resolved = resolve(mode);
     document.documentElement.setAttribute("data-theme", resolved);
     localStorage.setItem(STORAGE_KEY, mode);
+    resolvedTheme.set(resolved);
   }
 
   apply(initial);

@@ -1,0 +1,2365 @@
+<script lang="ts">
+  import { onMount, onDestroy, tick } from "svelte";
+  import { get } from "svelte/store";
+  import {
+    aiConfig,
+    aiPanelOpen,
+    updateAiConfig,
+    getActiveProfile,
+    activeXRay,
+    pendingAiAction,
+    openAiSettings,
+    popoverMute,
+    docMuteKey,
+    mutePopoverForDoc,
+    mutePopoverForSession,
+    unmutePopoverDoc,
+    unmutePopoverAll,
+    getLinkedReposForDoc,
+    addLinkedRepoForDoc,
+    removeLinkedRepoForDoc,
+  } from "./store.ts";
+  import {
+    detectCodingTools,
+    launchCodingTool,
+    buildCodingHandoffPrompt,
+  } from "./tools.ts";
+  import {
+    loadDocAiSession,
+    saveDocAiSession,
+    clearDocAiSession,
+    formatSingleAiReplyAsNote,
+    formatChatHistoryToMarkdown,
+    formatQuizToMarkdown,
+  } from "./history.ts";
+  import {
+    streamAiChat,
+    completeAiChat,
+    detectCcSwitchConfigs,
+    extractJsonBlock,
+    type AiWireMessage,
+  } from "./client.ts";
+  import {
+    buildCopilotSystemPrompt,
+    buildLensPrompt,
+    buildMindmapPrompt,
+    buildTextToDiagramPrompt,
+    buildXRayPrompt,
+    buildQuizPrompt,
+    buildDocVsCodePrompt,
+    buildFolderGuidePrompt,
+  } from "./presets.ts";
+  import {
+    buildSingleDocContext,
+    retrieveMultiDocContext,
+    gatherRepoCodeContext,
+    scanFolderAndBrokenLinks,
+    type DocCandidate,
+  } from "./context.ts";
+  import {
+    currentAnnotations,
+    removeSidecarAnnotation,
+    clearSidecarAnnotations,
+    exportAnnotationsToMarkdown,
+  } from "./annotations.ts";
+  import { renderTo } from "../markdown/render.ts";
+  import { doc, tabs, activeId, openNew, setContent } from "../stores/doc.ts";
+  import { outline, activeHeadingId } from "../stores/outline.ts";
+  import { settings } from "../stores/settings.ts";
+  import { isTauri, openDirectory, readTextFile, saveAsFile } from "../tauri/fs.ts";
+  import { basename, slugify } from "../utils.ts";
+  import type {
+    AiActionDispatch,
+    AiResponseMeta,
+    ChatMessage,
+    DetectedCcTarget,
+    ExternalToolInfo,
+    MindmapNodeLink,
+    QuizQuestion,
+    SelectionPopoverMode,
+    XRayItem,
+  } from "./types.ts";
+
+  export let onJumpHeading: (id: string) => void = () => {};
+  export let onJumpLine: (line0: number) => void = () => {};
+  export let onOpenLocalLink: (href: string) => void = () => {};
+  export let onInsertIntoDoc: (mdText: string, asPrependCallout?: boolean) => void = () => {};
+  export let onSolidifyXRay: () => void = () => {};
+  export let onOpenLightbox: (svgHtml: string) => void = () => {};
+  export let isWide = false;
+  export let onToggleWide: () => void = () => {};
+
+  let inputHeight = $aiConfig.inputHeight ?? 76;
+  let resizingInput = false;
+  $: if (!resizingInput) {
+    inputHeight = Math.max(48, Math.min(360, $aiConfig.inputHeight ?? 76));
+  }
+
+  interface PickerFileItem {
+    path: string;
+    rel_path: string;
+    title: string;
+    sourceLabel: string;
+    is_code: boolean;
+  }
+
+  let panelTab: "chat" | "quiz" | "notes" = "chat";
+  let scopeMode: "single" | "repo" | "tabs" | "folder" = "single";
+  let extraFilePaths: string[] = [];
+  let showFilePicker = false;
+  let filePickerQuery = "";
+  let filePickerIncludeCode = true;
+  let workspaceFiles: PickerFileItem[] = [];
+
+  // 关联源码仓库与外部编程工具状态
+  let codingToolsOpen = false;
+  let codingTools: ExternalToolInfo[] = [];
+  let codingToolsLoading = false;
+  let handoffSelection = "";
+  let toolToast = "";
+  let toolToastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $: linkedRepos = getLinkedReposForDoc($aiConfig, $doc.path);
+  $: codingToolReadOnly = $aiConfig.codingToolReadOnly ?? true;
+  $: filteredPickerFiles = workspaceFiles
+    .filter((wf) => {
+      const q = filePickerQuery.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        wf.rel_path.toLowerCase().includes(q) ||
+        wf.title.toLowerCase().includes(q) ||
+        wf.sourceLabel.toLowerCase().includes(q)
+      );
+    })
+    .slice(0, 80);
+
+  let messages: ChatMessage[] = [];
+  let inputText = "";
+  let streaming = false;
+  let activeCancel: (() => Promise<void>) | null = null;
+  let msgListEl: HTMLElement;
+  let lastTabId = $activeId;
+  let lastDocPath: string | null = $doc.path;
+  let lastSessionKey = "";
+  let sessionLoadSeq = 0;
+
+  // 费曼闯关自测状态
+  let quizItems: QuizQuestion[] = [];
+  let quizAnswers: Record<number, number> = {};
+  let quizBusy = false;
+  let quizError = "";
+
+  // X-Ray 状态
+  let xrayBusy = false;
+
+  // 划词浮窗控制菜单
+  let popoverCtrlOpen = false;
+  $: popMode =
+    $aiConfig.selectionPopoverMode ?? ($aiConfig.selectionPopover ? "auto" : "off");
+  $: isDocPopMuted = $popoverMute.mutedDocKeys.includes(docMuteKey($activeId, $doc.path));
+  $: isPopTemporarilyMuted = $popoverMute.sessionMuted || isDocPopMuted;
+  $: popStatusActive = popMode !== "off" && !isPopTemporarilyMuted;
+  $: popStatusLabel = isPopTemporarilyMuted
+    ? "🔕 划词静音"
+    : popMode === "off"
+      ? "🪄 划词关"
+      : popMode === "alt"
+        ? "🪄 Alt划词"
+        : "🪄 划词";
+
+  // CC Switch 实时模型指示状态
+  let liveTarget: DetectedCcTarget | null = null;
+  let liveBusy = false;
+  let lastLiveKey = "";
+
+  $: activeProfile = getActiveProfile($aiConfig);
+  $: isLiveProfile =
+    activeProfile.liveSource === "claude" || activeProfile.liveSource === "codex";
+
+  async function refreshLiveInfo() {
+    if (!isTauri || !isLiveProfile) {
+      liveTarget = null;
+      return;
+    }
+    liveBusy = true;
+    try {
+      const res = await detectCcSwitchConfigs();
+      liveTarget =
+        res.targets.find((t) => t.source === activeProfile.liveSource) ?? null;
+    } catch {
+      liveTarget = null;
+    } finally {
+      liveBusy = false;
+    }
+  }
+
+  $: {
+    const key = isLiveProfile ? `${activeProfile.id}:${activeProfile.liveSource}` : "";
+    if (key !== lastLiveKey) {
+      lastLiveKey = key;
+      if (key) void refreshLiveInfo();
+      else liveTarget = null;
+    }
+  }
+
+  function persistSession(
+    tabId: string = $activeId,
+    docPath: string | null = $doc.path,
+  ) {
+    void saveDocAiSession(
+      tabId,
+      docPath,
+      {
+        messages,
+        quizItems,
+        quizAnswers,
+        xrayItems: get(activeXRay),
+      },
+      $aiConfig.persistHistory ?? true,
+    );
+  }
+
+  async function restoreSession(tabId: string, docPath: string | null) {
+    const mySeq = ++sessionLoadSeq;
+    const loaded = await loadDocAiSession(
+      tabId,
+      docPath,
+      $aiConfig.persistHistory ?? true,
+    );
+    if (mySeq !== sessionLoadSeq) return;
+    messages = loaded.messages;
+    quizItems = loaded.quizItems;
+    quizAnswers = loaded.quizAnswers;
+    activeXRay.set(loaded.xrayItems);
+    await tick();
+    scrollBottom();
+  }
+
+  $: {
+    const curKey = `${$activeId}|${$doc.path ?? ""}`;
+    if (curKey !== lastSessionKey) {
+      if (lastSessionKey) {
+        persistSession(lastTabId, lastDocPath);
+      }
+      lastTabId = $activeId;
+      lastDocPath = $doc.path;
+      lastSessionKey = curKey;
+      void restoreSession($activeId, $doc.path);
+    }
+  }
+
+  // 接收外部动作（划词浮窗 / 快捷键）
+  $: if ($pendingAiAction) {
+    const act = $pendingAiAction;
+    pendingAiAction.set(null);
+    void handleDispatchedAction(act);
+  }
+
+  onMount(() => {
+    lastTabId = $activeId;
+    lastDocPath = $doc.path;
+    lastSessionKey = `${$activeId}|${$doc.path ?? ""}`;
+    void restoreSession($activeId, $doc.path);
+  });
+
+  onDestroy(() => {
+    persistSession(lastTabId, lastDocPath);
+    if (activeCancel) void activeCancel();
+    if (toolToastTimer) clearTimeout(toolToastTimer);
+  });
+
+  function docDir(path: string | null): string | null {
+    if (!path) return null;
+    const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    return i > 0 ? path.slice(0, i) : null;
+  }
+
+  /** Svelte action：使用软件自带 renderTo 渲染 AI 回复（含 Shiki/KaTeX/Mermaid），并处理图谱点击联动 */
+  function renderAiMarkdown(
+    node: HTMLElement,
+    params: { content: string; links?: MindmapNodeLink[] },
+  ) {
+    let cur = params;
+    const render = async () => {
+      await renderTo(cur.content, node, docDir($doc.path));
+    };
+    void render();
+
+    const onClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+
+      const copyBtn = target.closest(".code-copy-btn") as HTMLButtonElement | null;
+      if (copyBtn) {
+        e.preventDefault();
+        const code =
+          copyBtn.closest(".code-block")?.querySelector("pre code, pre")?.textContent ?? "";
+        void navigator.clipboard?.writeText(code);
+        copyBtn.textContent = "✓";
+        setTimeout(() => (copyBtn.textContent = "Copy"), 1200);
+        return;
+      }
+
+      const a = target.closest("a");
+      if (a) {
+        e.preventDefault();
+        const href = (a.getAttribute("href") ?? "").trim();
+        if (!href) return;
+        if (href.startsWith("#")) {
+          onJumpHeading(decodeURIComponent(href.slice(1)));
+        } else if (!/^(https?:|mailto:|tel:|ftp:)/i.test(href)) {
+          onOpenLocalLink(href);
+        } else {
+          window.open(href, "_blank", "noopener,noreferrer");
+        }
+        return;
+      }
+
+      // 全景脑图点击节点联动原文跳转
+      const mermaidBox = target.closest(".mermaid");
+      if (mermaidBox) {
+        const nodeEl = target.closest(".node, .edgeLabel, g[id]") as HTMLElement | null;
+        const label = nodeEl?.textContent?.trim() ?? "";
+        if (label && cur.links?.length) {
+          const hit =
+            cur.links.find((l) => label.includes(l.label) || l.label.includes(label)) ??
+            null;
+          if (hit?.target) {
+            if (hit.target.startsWith("#")) onJumpHeading(hit.target.slice(1));
+            else onOpenLocalLink(hit.target);
+            return;
+          }
+        }
+        // 回退按大纲文本匹配
+        if (label) {
+          const matchedOutline = get(outline).find(
+            (o) => label.includes(o.text) || o.text.includes(label),
+          );
+          if (matchedOutline) {
+            onJumpHeading(matchedOutline.id);
+            return;
+          }
+        }
+        const svg = mermaidBox.querySelector("svg");
+        if (svg) onOpenLightbox(svg.outerHTML);
+      }
+    };
+
+    node.addEventListener("click", onClick);
+    return {
+      update(next: { content: string; links?: MindmapNodeLink[] }) {
+        const changed = next.content !== cur.content;
+        cur = next;
+        if (changed) void render();
+      },
+      destroy() {
+        node.removeEventListener("click", onClick);
+      },
+    };
+  }
+
+  const CODE_ATTACHMENT_RE = /\.(py|rs|ts|tsx|js|jsx|svelte|go|java|c|cpp|h|hpp|cs|yaml|yml|toml|json|sql|sh|ps1|ini|cfg|conf|proto|vue|rb|php|kt|swift|lua|r|bat|cmd)$/i;
+
+  async function buildAttachedCodeSnippets(paths: string[]): Promise<string> {
+    const blocks: string[] = [];
+    for (const p of paths) {
+      if (!CODE_ATTACHMENT_RE.test(p)) continue;
+      try {
+        const content = await readTextFile(p);
+        blocks.push(
+          `[源码文件: ${basename(p)}]\n\`\`\`\n${content.slice(0, 6000)}\n\`\`\``,
+        );
+      } catch {
+        /* skip */
+      }
+    }
+    return blocks.join("\n\n");
+  }
+
+  async function buildContextForQuery(userQuery: string): Promise<string> {
+    const curHeadingId = get(activeHeadingId);
+    const mdAttachments = extraFilePaths.filter((p) => !CODE_ATTACHMENT_RE.test(p));
+    const codeAttachmentText = await buildAttachedCodeSnippets(extraFilePaths);
+
+    if (scopeMode === "single" && extraFilePaths.length === 0) {
+      return buildSingleDocContext($doc.content, $doc.path, curHeadingId, 14000, userQuery);
+    }
+
+    if (scopeMode === "repo") {
+      const docCtx = buildSingleDocContext(
+        $doc.content,
+        $doc.path,
+        curHeadingId,
+        10000,
+        userQuery,
+      );
+      const repoCodeCtx = await gatherRepoCodeContext(
+        $doc.path,
+        `${userQuery}\n${docCtx.slice(0, 4500)}`,
+        linkedRepos,
+      );
+      const extraMdCtx = await (async () => {
+        if (mdAttachments.length === 0) return "";
+        const mdCands: DocCandidate[] = [];
+        for (const p of mdAttachments) {
+          try {
+            const content = await readTextFile(p);
+            mdCands.push({ path: p, relPath: basename(p), content });
+          } catch {
+            /* skip */
+          }
+        }
+        return mdCands.length ? retrieveMultiDocContext(userQuery, mdCands, 4) : "";
+      })();
+      return [
+        docCtx,
+        repoCodeCtx ? `[关联源码库真实代码片段]\n${repoCodeCtx}` : "",
+        extraMdCtx ? `[附加参考文档]\n${extraMdCtx}` : "",
+        codeAttachmentText ? `[手动附加源码文件]\n${codeAttachmentText}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+    }
+
+    const candidates: DocCandidate[] = [];
+    const curDir = docDir($doc.path);
+
+    if (scopeMode === "tabs") {
+      for (const t of get(tabs)) {
+        candidates.push({
+          path: t.path ?? t.name,
+          relPath: t.path ? basename(t.path) : t.name,
+          content: t.content,
+        });
+      }
+    } else if (scopeMode === "folder" && curDir && isTauri) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const list = await invoke<{ path: string; rel_path: string }[]>(
+          "list_workspace_files",
+          { dir: curDir, includeCode: false, maxFiles: 40 },
+        );
+        for (const f of list) {
+          try {
+            const content = await readTextFile(f.path);
+            candidates.push({ path: f.path, relPath: f.rel_path, content });
+          } catch {
+            /* skip */
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    } else {
+      const singleBase = buildSingleDocContext(
+        $doc.content,
+        $doc.path,
+        curHeadingId,
+        10000,
+        userQuery,
+      );
+      if (mdAttachments.length === 0) {
+        return [singleBase, codeAttachmentText].filter(Boolean).join("\n\n");
+      }
+      candidates.push({
+        path: $doc.path ?? "current.md",
+        relPath: $doc.path ? basename($doc.path) : "当前文档",
+        content: $doc.content,
+      });
+    }
+
+    for (const p of mdAttachments) {
+      if (candidates.some((c) => c.path === p)) continue;
+      try {
+        const content = await readTextFile(p);
+        candidates.push({ path: p, relPath: basename(p), content });
+      } catch {
+        /* skip */
+      }
+    }
+
+    const mdRetrieved = retrieveMultiDocContext(userQuery, candidates, 8);
+    return [mdRetrieved, codeAttachmentText].filter(Boolean).join("\n\n");
+  }
+
+  async function sendChat(
+    userDisplay: string,
+    actualPrompt: string,
+    opts?: { skipContext?: boolean; parseMindmap?: boolean },
+  ) {
+    if (streaming) return;
+    panelTab = "chat";
+
+    const userMsg: ChatMessage = {
+      id: `m-${Date.now()}-u`,
+      role: "user",
+      content: userDisplay,
+      createdAt: Date.now(),
+    };
+    const botMsgId = `m-${Date.now()}-a`;
+    const botMsg: ChatMessage = {
+      id: botMsgId,
+      role: "assistant",
+      content: "",
+      streaming: true,
+      createdAt: Date.now(),
+    };
+
+    messages = [...messages, userMsg, botMsg];
+    await tick();
+    scrollBottom();
+
+    streaming = true;
+    const t0 = performance.now();
+    let streamMeta: AiResponseMeta = {};
+    try {
+      const context = opts?.skipContext ? "" : await buildContextForQuery(actualPrompt);
+      const wireMessages: AiWireMessage[] = [
+        { role: "system", content: buildCopilotSystemPrompt($settings.locale) },
+      ];
+
+      // 附带最近 4 轮历史（去掉流式空消息）
+      const recentHist = messages
+        .slice(0, -2)
+        .filter((m) => !m.error && m.content.trim())
+        .slice(-6);
+      for (const h of recentHist) {
+        wireMessages.push({ role: h.role, content: h.content });
+      }
+
+      const finalUserText = context
+        ? `${actualPrompt}\n\n---\n参考上下文：\n${context}`
+        : actualPrompt;
+      wireMessages.push({ role: "user", content: finalUserText });
+
+      const { promise, cancel } = streamAiChat({
+        profile: activeProfile,
+        proxyUrl: $aiConfig.proxyUrl,
+        messages: wireMessages,
+        temperature: 0.35,
+        onMeta(meta) {
+          streamMeta = { ...streamMeta, ...meta };
+        },
+        onDelta(_d, full) {
+          messages = messages.map((m) =>
+            m.id === botMsgId ? { ...m, content: full } : m,
+          );
+          scrollBottom();
+        },
+      });
+      activeCancel = cancel;
+
+      const finalText = await promise;
+      const elapsedMs = Math.round(performance.now() - t0);
+      const finalMeta: AiResponseMeta = {
+        ...streamMeta,
+        model: streamMeta.model || activeProfile.model.trim() || liveTarget?.model || "",
+        elapsedMs,
+      };
+      let displayText = finalText;
+      let mindmapLinks: MindmapNodeLink[] | undefined;
+
+      if (opts?.parseMindmap) {
+        const parsed = extractJsonBlock<MindmapNodeLink[]>(finalText);
+        if (Array.isArray(parsed)) {
+          mindmapLinks = parsed.filter((x) => x?.label && x?.target);
+          displayText = finalText.replace(/```json[\s\S]*?```/gi, "").trim();
+        }
+      }
+
+      messages = messages.map((m) =>
+        m.id === botMsgId
+          ? { ...m, content: displayText, streaming: false, mindmapLinks, meta: finalMeta }
+          : m,
+      );
+      persistSession();
+    } catch (e) {
+      messages = messages.map((m) =>
+        m.id === botMsgId
+          ? {
+              ...m,
+              streaming: false,
+              error: String(e instanceof Error ? e.message : e),
+            }
+          : m,
+      );
+      persistSession();
+    } finally {
+      streaming = false;
+      activeCancel = null;
+      await tick();
+      scrollBottom();
+    }
+  }
+
+  async function handleDispatchedAction(act: AiActionDispatch) {
+    const sel = act.selection?.trim() ?? "";
+    switch (act.action) {
+      case "explain":
+        await sendChat(`💡 解释选中内容：\n> ${sel}`, `请结合当前文档上下文，通俗清晰地解释下面这段内容（如含公式或代码请逐步拆解）：\n\n${sel}`);
+        break;
+      case "translate":
+        await sendChat(
+          `🌐 翻译选中内容`,
+          `请将下面内容翻译（若是英文/外文则译成自然准确的中文，若是中文则译成地道英文，保留专业术语和 Markdown 格式）：\n\n${sel}`,
+          { skipContext: true },
+        );
+        break;
+      case "diagram":
+        await sendChat(`📊 图解选中流程`, buildTextToDiagramPrompt(sel), { skipContext: true });
+        break;
+      case "docVsCode":
+        await runDocVsCodeCheck(sel);
+        break;
+      case "handoff":
+        panelTab = "chat";
+        handoffSelection = sel;
+        codingToolsOpen = true;
+        if (codingTools.length === 0) void refreshCodingTools();
+        break;
+      case "mindmap":
+        await runMindmap();
+        break;
+      case "xray":
+        await runXRay();
+        break;
+      case "quiz":
+        await runQuiz();
+        break;
+      case "lens":
+        if (act.lens) await runLens(act.lens);
+        break;
+      case "ask":
+        if (act.prompt && sel) {
+          await sendChat(`${act.prompt}\n> ${sel}`, `${act.prompt}\n\n${sel}`);
+        } else if (sel) {
+          panelTab = "chat";
+          inputText = `针对下面这段内容，请帮我分析：\n> ${sel}\n\n我的问题是：`;
+        }
+        break;
+    }
+  }
+
+  async function runSummary() {
+    await sendChat(
+      "📝 生成导读总结",
+      "请为当前文档生成一份精炼的「TL;DR 导读总结」：1) 一句话核心主旨；2) 3~5 条关键结论（附原文 `[章节](#id)` 跳转链接）；3) 适合重点关注的部分。",
+    );
+  }
+
+  async function runMindmap() {
+    const ctx = buildSingleDocContext($doc.content, $doc.path, get(activeHeadingId));
+    await sendChat("🗺️ 生成全景交互脑图", buildMindmapPrompt(ctx), {
+      skipContext: true,
+      parseMindmap: true,
+    });
+  }
+
+  async function runLens(lens: "architect" | "newbie" | "editor") {
+    const names = {
+      architect: "🏗️ 挑刺架构师审阅",
+      newbie: "🌱 新人读者审阅",
+      editor: "✂️ 精简主编审阅",
+    };
+    await sendChat(names[lens], buildLensPrompt(lens));
+  }
+
+  async function runXRay() {
+    if (xrayBusy) return;
+    panelTab = "chat";
+    xrayBusy = true;
+    try {
+      const raw = await completeAiChat({
+        profile: activeProfile,
+        proxyUrl: $aiConfig.proxyUrl,
+        messages: [
+          {
+            role: "user",
+            content: buildXRayPrompt($doc.content.slice(0, 14000)),
+          },
+        ],
+        temperature: 0.2,
+      });
+      const parsed = extractJsonBlock<XRayItem[]>(raw);
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        throw new Error("未提取到有效 X 光高亮片段");
+      }
+      const clean = parsed.filter(
+        (x) =>
+          x &&
+          (x.category === "conclusion" ||
+            x.category === "definition" ||
+            x.category === "pitfall") &&
+          typeof x.quote === "string" &&
+          x.quote.trim().length >= 4,
+      );
+      activeXRay.set(clean);
+      persistSession();
+    } catch (e) {
+      alert(`X 光导读失败: ${String(e instanceof Error ? e.message : e)}`);
+    } finally {
+      xrayBusy = false;
+    }
+  }
+
+  async function runDocVsCodeCheck(target?: string) {
+    if ((!$doc.path && linkedRepos.length === 0) || !isTauri) {
+      alert("源码核验需要打开本地文档，或点击「📂 关联源码」绑定代码库目录。");
+      return;
+    }
+    const checkText =
+      target ||
+      buildSingleDocContext($doc.content, $doc.path, get(activeHeadingId), 6000, inputText);
+    const codeSnippets = await gatherRepoCodeContext($doc.path, checkText, linkedRepos);
+    if (!codeSnippets) {
+      const hint =
+        linkedRepos.length === 0
+          ? "，建议先点击上方「📂 关联源码」选择项目源码根目录后再核验。"
+          : "，可划选含具体函数/文件名（如 `main.py`）的段落再试。";
+      await sendChat(
+        "🔍 源码一致性核验",
+        `未能从代码目录自动匹配到 \`${$doc.path ? basename($doc.path) : "当前内容"}\` 中的标识符${hint}`,
+        { skipContext: true },
+      );
+      return;
+    }
+    await sendChat(
+      target ? `🔍 核验源码一致性：\n> ${target.slice(0, 120)}` : "🔍 全文源码一致性核验",
+      buildDocVsCodePrompt(checkText, $doc.path ?? "当前文档", codeSnippets),
+      { skipContext: true },
+    );
+  }
+
+  async function runFolderGuide() {
+    if (!$doc.path || !isTauri) {
+      alert("请先打开目录内的任意一个本地 Markdown 文档。");
+      return;
+    }
+    try {
+      const { dirName, filesMeta, brokenLinks } = await scanFolderAndBrokenLinks($doc.path);
+      if (filesMeta.length === 0) {
+        alert("当前目录未扫描到 Markdown 文件。");
+        return;
+      }
+      await sendChat(
+        `📑 生成「${dirName}」目录导览与断链巡检`,
+        buildFolderGuidePrompt(dirName, filesMeta, brokenLinks),
+        { skipContext: true },
+      );
+    } catch (e) {
+      alert(`扫描目录失败: ${String(e instanceof Error ? e.message : e)}`);
+    }
+  }
+
+  async function runQuiz() {
+    if (quizBusy) return;
+    panelTab = "quiz";
+    quizBusy = true;
+    quizError = "";
+    quizAnswers = {};
+    try {
+      const raw = await completeAiChat({
+        profile: activeProfile,
+        proxyUrl: $aiConfig.proxyUrl,
+        messages: [
+          {
+            role: "user",
+            content: buildQuizPrompt($doc.content.slice(0, 14000), $outline),
+          },
+        ],
+        temperature: 0.3,
+      });
+      const parsed = extractJsonBlock<QuizQuestion[]>(raw);
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        throw new Error("出题格式解析失败，请重试");
+      }
+      quizItems = parsed;
+      persistSession();
+    } catch (e) {
+      quizError = String(e instanceof Error ? e.message : e);
+    } finally {
+      quizBusy = false;
+    }
+  }
+
+  function selectQuizAnswer(qi: number, oi: number) {
+    quizAnswers = { ...quizAnswers, [qi]: oi };
+    persistSession();
+  }
+
+  function clearQuiz() {
+    quizItems = [];
+    quizAnswers = {};
+    quizError = "";
+    persistSession();
+  }
+
+  function exportQuizToTab() {
+    if (quizItems.length === 0) return;
+    const mdOut = formatQuizToMarkdown($doc.path, quizItems, quizAnswers);
+    openNew();
+    setContent(mdOut);
+  }
+
+  function exportChatToTab() {
+    if (messages.length === 0) return;
+    const mdOut = formatChatHistoryToMarkdown($doc.path, messages);
+    openNew();
+    setContent(mdOut);
+  }
+
+  function openReplyInNewTab(msg: ChatMessage) {
+    const mdOut = formatSingleAiReplyAsNote(msg.content, $doc.path);
+    openNew();
+    setContent(mdOut);
+  }
+
+  async function saveReplyAsFile(msg: ChatMessage) {
+    const mdOut = formatSingleAiReplyAsNote(msg.content, $doc.path);
+    await saveAsFile(mdOut);
+  }
+
+  function handleSolidifyClick() {
+    onSolidifyXRay();
+    activeXRay.set([]);
+    persistSession();
+  }
+
+  function exportNotesToTab() {
+    const mdOut = exportAnnotationsToMarkdown($doc.path, $currentAnnotations);
+    openNew();
+    setContent(mdOut);
+  }
+
+  function showToolToast(msg: string) {
+    toolToast = msg;
+    if (toolToastTimer) clearTimeout(toolToastTimer);
+    toolToastTimer = setTimeout(() => {
+      toolToast = "";
+      toolToastTimer = null;
+    }, 4500);
+  }
+
+  async function linkSourceRepo() {
+    const dir = await openDirectory("选择要关联的源代码库或文件夹");
+    if (!dir) return;
+    addLinkedRepoForDoc($doc.path, dir);
+    if (scopeMode === "single") {
+      scopeMode = "repo";
+    }
+    if (showFilePicker) {
+      void loadWorkspacePickerFiles();
+    }
+    showToolToast(`✓ 已关联源码目录：${basename(dir)}`);
+  }
+
+  async function refreshCodingTools() {
+    if (!isTauri || codingToolsLoading) return;
+    codingToolsLoading = true;
+    try {
+      codingTools = await detectCodingTools();
+    } catch {
+      codingTools = [];
+    } finally {
+      codingToolsLoading = false;
+    }
+  }
+
+  function toggleCodingToolsMenu() {
+    codingToolsOpen = !codingToolsOpen;
+    if (codingToolsOpen && codingTools.length === 0) {
+      void refreshCodingTools();
+    }
+  }
+
+  async function handleLaunchCodingTool(tool: ExternalToolInfo) {
+    if (!tool.available) return;
+    let workDir = linkedRepos[0] ?? docDir($doc.path) ?? "";
+    if (!workDir) {
+      const picked = await openDirectory("请选择要在其中打开编程工具的源码根目录");
+      if (!picked) return;
+      addLinkedRepoForDoc($doc.path, picked);
+      workDir = picked;
+    }
+    const hid = get(activeHeadingId);
+    const activeHeading = hid
+      ? get(outline).find((o) => o.id === hid)?.text ?? null
+      : null;
+    const lastUserMsg =
+      [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+    const question = inputText.trim() || lastUserMsg;
+
+    const prompt = buildCodingHandoffPrompt({
+      docPath: $doc.path,
+      docName: $doc.path ? basename($doc.path) : "未命名文档",
+      repoDir: linkedRepos[0] ?? workDir,
+      selection: handoffSelection,
+      question,
+      activeHeading,
+      readOnly: codingToolReadOnly,
+    });
+
+    try {
+      await navigator.clipboard?.writeText(prompt);
+    } catch {
+      /* ignore */
+    }
+
+    try {
+      await launchCodingTool(tool.id, workDir, prompt, $doc.path, codingToolReadOnly);
+      codingToolsOpen = false;
+      handoffSelection = "";
+      showToolToast(
+        `✓ 已${codingToolReadOnly ? "以只读模式" : ""}在 ${basename(workDir)} 启动 ${tool.name}（分析上下文已同步到剪贴板）`,
+      );
+    } catch (e) {
+      alert(`启动失败：${String(e instanceof Error ? e.message : e)}`);
+    }
+  }
+
+  async function loadWorkspacePickerFiles() {
+    if (!isTauri) {
+      workspaceFiles = [];
+      return;
+    }
+    const dir = docDir($doc.path);
+    const roots: { path: string; label: string; includeCode: boolean; limit: number }[] = [];
+    for (const r of linkedRepos) {
+      roots.push({ path: r, label: basename(r), includeCode: true, limit: 600 });
+    }
+    if (dir) {
+      roots.push({
+        path: dir,
+        label: "当前目录",
+        includeCode: filePickerIncludeCode,
+        limit: 300,
+      });
+    }
+    if (roots.length === 0) {
+      workspaceFiles = [];
+      return;
+    }
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const seen = new Set<string>();
+      const combined: PickerFileItem[] = [];
+      for (const root of roots) {
+        const list = await invoke<{
+          path: string;
+          rel_path: string;
+          title: string;
+          is_code: boolean;
+        }[]>("list_workspace_files", {
+          dir: root.path,
+          includeCode: root.includeCode,
+          maxFiles: root.limit,
+        }).catch(() => []);
+        for (const f of list) {
+          const norm = f.path.replace(/\\/g, "/").toLowerCase();
+          if (seen.has(norm)) continue;
+          seen.add(norm);
+          combined.push({
+            path: f.path,
+            rel_path: f.rel_path,
+            title: f.title,
+            sourceLabel: root.label,
+            is_code: f.is_code,
+          });
+        }
+      }
+      workspaceFiles = combined;
+    } catch {
+      workspaceFiles = [];
+    }
+  }
+
+  async function toggleFilePicker() {
+    showFilePicker = !showFilePicker;
+    if (!showFilePicker) return;
+    await loadWorkspacePickerFiles();
+  }
+
+  function toggleExtraFile(p: string) {
+    if (extraFilePaths.includes(p)) {
+      extraFilePaths = extraFilePaths.filter((x) => x !== p);
+    } else {
+      extraFilePaths = [...extraFilePaths, p];
+    }
+  }
+
+  function scrollBottom() {
+    if (msgListEl) msgListEl.scrollTop = msgListEl.scrollHeight;
+  }
+
+  function startInputResize(e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    resizingInput = true;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "row-resize";
+    const startY = e.clientY;
+    const startH = inputHeight;
+    const onMove = (ev: PointerEvent) => {
+      inputHeight = Math.max(48, Math.min(360, Math.round(startH - (ev.clientY - startY))));
+    };
+    const finish = () => {
+      if (!resizingInput) return;
+      resizingInput = false;
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      updateAiConfig({ inputHeight });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  }
+
+  function resetInputHeight() {
+    inputHeight = 76;
+    updateAiConfig({ inputHeight: 76 });
+  }
+
+  function jumpToQuote(quote: string) {
+    const idx = $doc.content.indexOf(quote);
+    if (idx < 0) return;
+    const line0 = $doc.content.slice(0, idx).split(/\r?\n/).length - 1;
+    onJumpLine(line0);
+  }
+
+  function setPopMode(modeVal: SelectionPopoverMode) {
+    unmutePopoverAll();
+    updateAiConfig({ selectionPopoverMode: modeVal, selectionPopover: modeVal !== "off" });
+    popoverCtrlOpen = false;
+  }
+
+  function toggleDocMute() {
+    if (isDocPopMuted) unmutePopoverDoc($activeId, $doc.path);
+    else mutePopoverForDoc($activeId, $doc.path);
+    popoverCtrlOpen = false;
+  }
+
+  function toggleSessionMute() {
+    if ($popoverMute.sessionMuted) unmutePopoverAll();
+    else mutePopoverForSession();
+    popoverCtrlOpen = false;
+  }
+
+  $: quizScore = quizItems.reduce(
+    (acc, q, i) => (quizAnswers[i] === q.answerIndex ? acc + 1 : acc),
+    0,
+  );
+  $: quizAnsweredCount = Object.keys(quizAnswers).length;
+</script>
+
+<svelte:window
+  on:click={(e) => {
+    const el = e.target as HTMLElement | null;
+    if (popoverCtrlOpen && el && !el.closest(".pop-ctrl-wrap")) {
+      popoverCtrlOpen = false;
+    }
+    if (codingToolsOpen && el && !el.closest(".tool-wrap")) {
+      codingToolsOpen = false;
+    }
+    if (showFilePicker && el && !el.closest(".at-wrap")) {
+      showFilePicker = false;
+    }
+  }}
+/>
+
+<aside class="ai-panel">
+  <div class="ai-head">
+    <select
+      class="prof-sel"
+      value={$aiConfig.activeProfileId}
+      on:change={(e) => updateAiConfig({ activeProfileId: e.currentTarget.value })}
+      title="切换 AI 模型"
+    >
+      {#each $aiConfig.profiles as p}
+        <option value={p.id}>{p.name}</option>
+      {/each}
+    </select>
+    <button
+      type="button"
+      class="pill-btn"
+      class:active={$aiConfig.ghostCompletion}
+      on:click={() => updateAiConfig({ ghostCompletion: !$aiConfig.ghostCompletion })}
+      title="开关编辑区光标幽灵续写 (Alt+\)"
+    >⌨ 续写</button>
+    <div class="pop-ctrl-wrap">
+      <button
+        type="button"
+        class="pill-btn"
+        class:active={popStatusActive}
+        on:click|stopPropagation={() => (popoverCtrlOpen = !popoverCtrlOpen)}
+        title="设置或恢复划词 AI 浮窗模式"
+      >{popStatusLabel}</button>
+      {#if popoverCtrlOpen}
+        <div
+          class="pop-ctrl-menu"
+          role="menu"
+          tabindex="-1"
+          on:click|stopPropagation
+          on:keydown={(e) => {
+            if (e.key === "Escape") popoverCtrlOpen = false;
+          }}
+        >
+          <button
+            type="button"
+            class="pc-item"
+            class:selected={popMode === "auto" && !isPopTemporarilyMuted}
+            role="menuitem"
+            on:click={() => setPopMode("auto")}
+          >✓ 划词自动弹出</button>
+          <button
+            type="button"
+            class="pc-item"
+            class:selected={popMode === "alt" && !isPopTemporarilyMuted}
+            role="menuitem"
+            on:click={() => setPopMode("alt")}
+          >⌨ 按住 Alt 划词弹出</button>
+          <button
+            type="button"
+            class="pc-item"
+            class:selected={isDocPopMuted}
+            role="menuitem"
+            on:click={toggleDocMute}
+          >{isDocPopMuted ? "🔊 恢复本文档弹出" : "📄 仅本文档暂停"}</button>
+          <button
+            type="button"
+            class="pc-item"
+            class:selected={$popoverMute.sessionMuted}
+            role="menuitem"
+            on:click={toggleSessionMute}
+          >{$popoverMute.sessionMuted ? "🔊 恢复本次启动弹出" : "🌙 本次启动静音"}</button>
+          <button
+            type="button"
+            class="pc-item danger"
+            class:selected={popMode === "off"}
+            role="menuitem"
+            on:click={() => setPopMode("off")}
+          >🚫 永久关闭浮窗</button>
+        </div>
+      {/if}
+    </div>
+    <button
+      type="button"
+      class="icon-btn"
+      disabled={messages.length === 0}
+      on:click={exportChatToTab}
+      title="导出当前文档 AI 对话记录到新标签"
+    >📤</button>
+    <button
+      type="button"
+      class="icon-btn"
+      on:click={() => {
+        messages = [];
+        void clearDocAiSession($activeId, $doc.path).then(() => persistSession());
+      }}
+      title="清空当前文档对话"
+    >🗑</button>
+    <button
+      type="button"
+      class="icon-btn"
+      on:click={openAiSettings}
+      title="打开 AI 设置"
+    >⚙</button>
+    <button
+      type="button"
+      class="icon-btn"
+      on:click={onToggleWide}
+      title={isWide ? "还原 AI 面板宽度" : "加宽 AI 面板"}
+    >{isWide ? "⤡" : "⤢"}</button>
+    <button
+      type="button"
+      class="icon-btn"
+      on:click={() => aiPanelOpen.set(false)}
+      title="关闭 AI 抽屉"
+    >×</button>
+  </div>
+
+  {#if isLiveProfile}
+    <div class="cc-live-bar">
+      <span class="cc-live-dot" class:on={Boolean(liveTarget)}></span>
+      <span class="cc-live-text" title={liveTarget?.baseUrl ?? ""}>
+        CC Switch ({activeProfile.liveSource === "claude" ? "Claude" : "Codex"} · {liveTarget ? (liveTarget.mode === "proxy" ? "本地代理" : "直连") : "未检测"}):
+        <strong>{activeProfile.model.trim() || liveTarget?.model || "未解析"}</strong>
+      </span>
+      <button
+        type="button"
+        class="cc-refresh-btn"
+        on:click={() => void refreshLiveInfo()}
+        disabled={liveBusy}
+        title="刷新 CC Switch 当前模型与线路"
+      >{liveBusy ? "…" : "↻"}</button>
+    </div>
+  {/if}
+
+  <div class="ai-tabs">
+    <button type="button" class="atab" class:active={panelTab === "chat"} on:click={() => (panelTab = "chat")}>💬 伴读</button>
+    <button type="button" class="atab" class:active={panelTab === "quiz"} on:click={() => (panelTab = "quiz")}>🎯 自测</button>
+    <button type="button" class="atab" class:active={panelTab === "notes"} on:click={() => (panelTab = "notes")}>
+      👻 批注 ({$currentAnnotations.length})
+    </button>
+  </div>
+
+  {#if panelTab === "chat"}
+    <div class="scope-bar">
+      <select class="scope-sel" bind:value={scopeMode} title="提问上下文范围">
+        <option value="single">上下文：当前文档</option>
+        <option value="repo">上下文：当前文档 + 关联源码库</option>
+        <option value="tabs">上下文：所有已开标签</option>
+        <option value="folder">上下文：同目录多文档</option>
+      </select>
+      <div class="at-wrap">
+        <button type="button" class="chip" on:click|stopPropagation={toggleFilePicker}>
+          @文件 {extraFilePaths.length ? `(${extraFilePaths.length})` : ""}
+        </button>
+        {#if showFilePicker}
+          <div
+            class="file-pop"
+            role="menu"
+            tabindex="-1"
+            on:click|stopPropagation
+            on:keydown={(e) => {
+              if (e.key === "Escape") showFilePicker = false;
+            }}
+          >
+            <div class="fp-head">
+              <input
+                class="fp-search"
+                type="text"
+                bind:value={filePickerQuery}
+                placeholder="筛选文件（如 main.py / config.ts）..."
+              />
+              <div class="fp-tools">
+                <label class="fp-code-toggle">
+                  <input
+                    type="checkbox"
+                    bind:checked={filePickerIncludeCode}
+                    on:change={() => void loadWorkspacePickerFiles()}
+                  />
+                  <span>含当前目录源码</span>
+                </label>
+                {#if extraFilePaths.length > 0}
+                  <button type="button" class="fp-clear" on:click={() => (extraFilePaths = [])}>清空({extraFilePaths.length})</button>
+                {/if}
+              </div>
+            </div>
+            {#if filteredPickerFiles.length === 0}
+              <div class="fp-empty">
+                {workspaceFiles.length === 0
+                  ? "暂无可选文件（可先打开文档或关联源码目录）"
+                  : "无匹配文件"}
+              </div>
+            {:else}
+              <div class="fp-list">
+                {#each filteredPickerFiles as wf}
+                  <label class="fp-item" title={wf.path}>
+                    <input
+                      type="checkbox"
+                      checked={extraFilePaths.includes(wf.path)}
+                      on:change={() => toggleExtraFile(wf.path)}
+                    />
+                    <span class="fp-path">{wf.is_code ? "📄" : "📝"} {wf.rel_path}</span>
+                    {#if wf.sourceLabel !== "当前目录"}
+                      <span class="fp-src">{wf.sourceLabel}</span>
+                    {/if}
+                  </label>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
+      </div>
+    </div>
+
+    {#if isTauri}
+      <div class="repo-bar">
+        <button
+          type="button"
+          class="repo-add-btn"
+          on:click={() => void linkSourceRepo()}
+          title="关联一个或多个本地源代码库目录（自动记住在当前文档目录名下，供联合问答、@源码与外部编程工具直达）"
+        >📂 关联源码</button>
+        {#if linkedRepos.length === 0}
+          <span class="repo-hint">可绑定项目代码库以联合解读</span>
+        {:else}
+          {#each linkedRepos as repo}
+            <span class="repo-chip" title={repo}>
+              <span class="rc-name">📁 {basename(repo)}</span>
+              <button
+                type="button"
+                class="rc-del"
+                on:click={() => {
+                  removeLinkedRepoForDoc($doc.path, repo);
+                  if (showFilePicker) void loadWorkspacePickerFiles();
+                }}
+                title="取消关联此源码目录"
+              >×</button>
+            </span>
+          {/each}
+        {/if}
+      </div>
+    {/if}
+
+    <div class="action-chips">
+      <button type="button" class="chip" on:click={runSummary} disabled={streaming}>📝 导读</button>
+      <button type="button" class="chip" on:click={runMindmap} disabled={streaming}>🗺️ 脑图</button>
+      <button type="button" class="chip" on:click={runXRay} disabled={xrayBusy}>
+        {xrayBusy ? "扫描中..." : "🖍️ X光"}
+      </button>
+      {#if $activeXRay.length > 0}
+        <button type="button" class="chip primary" on:click={handleSolidifyClick}>✨ 固化标黄</button>
+      {/if}
+      <button type="button" class="chip" on:click={() => runDocVsCodeCheck()} disabled={streaming}>🔍 核验</button>
+      <button type="button" class="chip" on:click={runFolderGuide} disabled={streaming}>📑 导览</button>
+      <select
+        class="chip-sel"
+        value=""
+        disabled={streaming}
+        on:change={(e) => {
+          const val = e.currentTarget.value as "architect" | "newbie" | "editor" | "";
+          e.currentTarget.value = "";
+          if (val) void runLens(val);
+        }}
+      >
+        <option value="">🎭 透镜审阅</option>
+        <option value="architect">🏗️ 挑刺架构师</option>
+        <option value="newbie">🌱 新人读者</option>
+        <option value="editor">✂️ 精简主编</option>
+      </select>
+      {#if isTauri}
+        <div class="tool-wrap">
+          <button
+            type="button"
+            class="chip"
+            class:primary={Boolean(handoffSelection)}
+            on:click|stopPropagation={toggleCodingToolsMenu}
+            title="携带当前文档/划词上下文与关联源码库，一键拉起 Claude Code / Codex / Cursor / VS Code"
+          >🚀 编程工具 ▾</button>
+          {#if codingToolsOpen}
+            <div
+              class="tool-menu"
+              role="menu"
+              tabindex="-1"
+              on:click|stopPropagation
+              on:keydown={(e) => {
+                if (e.key === "Escape") codingToolsOpen = false;
+              }}
+            >
+              <div class="tm-head">
+                <span class="tm-dir" title={linkedRepos[0] ?? docDir($doc.path) ?? "未指定目录"}>
+                  工作目录：{basename(linkedRepos[0] ?? docDir($doc.path) ?? "") || "请先关联或选择目录"}
+                </span>
+                <button
+                  type="button"
+                  class="tm-refresh"
+                  on:click={() => void refreshCodingTools()}
+                  disabled={codingToolsLoading}
+                  title="重新检测已安装的编程工具"
+                >{codingToolsLoading ? "…" : "↻"}</button>
+              </div>
+              <label
+                class="tm-safety"
+                class:unsafe={!codingToolReadOnly}
+                title="开启后：Claude Code 强制进入 --permission-mode plan、Codex 启用 --sandbox read-only，并注入只读提示词约束"
+              >
+                <input
+                  type="checkbox"
+                  checked={codingToolReadOnly}
+                  on:change={(e) =>
+                    updateAiConfig({ codingToolReadOnly: e.currentTarget.checked })}
+                />
+                <span>
+                  {codingToolReadOnly
+                    ? "🔒 只读分析模式（防误改/误删）"
+                    : "⚠️ 允许修改模式（谨慎操作）"}
+                </span>
+              </label>
+              {#if handoffSelection}
+                <div class="tm-sel">
+                  <span>聚焦：{handoffSelection.slice(0, 48)}{handoffSelection.length > 48 ? "…" : ""}</span>
+                  <button type="button" class="tm-clear-sel" on:click={() => (handoffSelection = "")} title="清除选中片段">×</button>
+                </div>
+              {/if}
+              {#if codingToolsLoading && codingTools.length === 0}
+                <div class="tm-empty">正在检测本机工具...</div>
+              {:else}
+                {#each codingTools as tool}
+                  <button
+                    type="button"
+                    class="tm-item"
+                    class:disabled={!tool.available}
+                    disabled={!tool.available}
+                    role="menuitem"
+                    title={tool.available ? tool.resolved_path : `未检测到 ${tool.name}`}
+                    on:click={() => void handleLaunchCodingTool(tool)}
+                  >
+                    <span class="tm-name">{tool.name}</span>
+                    <span class="tm-tag">
+                      {tool.available ? (tool.kind === "cli" ? "CLI" : tool.kind === "ide" ? "IDE" : "终端") : "未安装"}
+                    </span>
+                  </button>
+                {/each}
+              {/if}
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </div>
+
+    {#if toolToast}
+      <div class="tool-toast">{toolToast}</div>
+    {/if}
+
+    <div class="msg-list" bind:this={msgListEl}>
+      {#if messages.length === 0}
+        <div class="welcome">
+          <div class="w-title">✨ VsMReader AI 伴读助手</div>
+          <div class="w-desc">
+            支持长文导读、可点击跳转的 Mermaid 全景脑图、三色 X 光重点透视、多文档 @文件问答、费曼闯关自测与代码库一致性核验。
+          </div>
+          <div class="w-tips">
+            提示：编辑区输入 <code>/ai 指令</code> 回车可就地改写，按 <code>Ctrl+Shift+V</code> 可粘贴截图转公式/表格。
+          </div>
+        </div>
+      {/if}
+
+      {#each messages as msg (msg.id)}
+        <div class="msg {msg.role}">
+          {#if msg.role === "user"}
+            <div class="msg-user">{msg.content}</div>
+          {:else if msg.error}
+            <div class="msg-err">⚠ {msg.error}</div>
+          {:else}
+            <div
+              class="prose msg-prose"
+              use:renderAiMarkdown={{ content: msg.content || "…", links: msg.mindmapLinks }}
+            ></div>
+            {#if msg.mindmapLinks?.length}
+              <div class="mindmap-links">
+                {#each msg.mindmapLinks as lk}
+                  <button
+                    type="button"
+                    class="mm-link"
+                    on:click={() => {
+                      if (lk.target.startsWith("#")) onJumpHeading(lk.target.slice(1));
+                      else onOpenLocalLink(lk.target);
+                    }}
+                  >↗ {lk.label}</button>
+                {/each}
+              </div>
+            {/if}
+            {#if !msg.streaming && msg.content}
+              <div class="msg-actions">
+                <button
+                  type="button"
+                  class="ma-btn"
+                  on:click={() => void navigator.clipboard?.writeText(msg.content)}
+                >复制</button>
+                <button
+                  type="button"
+                  class="ma-btn"
+                  on:click={() => onInsertIntoDoc(msg.content, false)}
+                >插入文末</button>
+                <button
+                  type="button"
+                  class="ma-btn"
+                  on:click={() => onInsertIntoDoc(msg.content, true)}
+                  title="作为 Callout 提示块插入原文档开头"
+                >插为文首</button>
+                <button
+                  type="button"
+                  class="ma-btn"
+                  on:click={() => openReplyInNewTab(msg)}
+                  title="在新标签页打开此回复（不修改原文档）"
+                >新标签</button>
+                <button
+                  type="button"
+                  class="ma-btn"
+                  on:click={() => void saveReplyAsFile(msg)}
+                  title="将此 AI 回复另存为独立 .md 文件"
+                >💾 另存.md</button>
+                {#if msg.meta?.elapsedMs || msg.meta?.model || msg.meta?.totalTokens}
+                  <span class="msg-meta" title={msg.meta.model ?? ""}>
+                    {[
+                      msg.meta.model ? basename(msg.meta.model) : "",
+                      msg.meta.elapsedMs != null
+                        ? `${(msg.meta.elapsedMs / 1000).toFixed(1)}s`
+                        : "",
+                      msg.meta.totalTokens ? `${msg.meta.totalTokens} tok` : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                {/if}
+              </div>
+            {/if}
+          {/if}
+        </div>
+      {/each}
+    </div>
+
+    <!-- svelte-ignore a11y-no-static-element-interactions -->
+    <div
+      class="input-resizer"
+      class:dragging={resizingInput}
+      title="上下拖动调整输入框高度（双击恢复默认）"
+      on:pointerdown={startInputResize}
+      on:dblclick={resetInputHeight}
+    ></div>
+
+    <div class="input-area">
+      <textarea
+        class="chat-input"
+        style="height: {inputHeight}px"
+        bind:value={inputText}
+        placeholder="针对文档提问（Enter 发送，Shift+Enter 换行）..."
+        on:keydown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            const q = inputText.trim();
+            if (q && !streaming) {
+              inputText = "";
+              void sendChat(q, q);
+            }
+          }
+        }}
+      ></textarea>
+      {#if streaming}
+        <button type="button" class="send-btn stop" on:click={() => activeCancel?.()}>⏹ 停止</button>
+      {:else}
+        <button
+          type="button"
+          class="send-btn"
+          disabled={!inputText.trim()}
+          on:click={() => {
+            const q = inputText.trim();
+            if (q) {
+              inputText = "";
+              void sendChat(q, q);
+            }
+          }}
+        >发送</button>
+      {/if}
+    </div>
+  {:else if panelTab === "quiz"}
+    <div class="quiz-pane">
+      <div class="quiz-head">
+        <button type="button" class="chip primary" on:click={runQuiz} disabled={quizBusy}>
+          {quizBusy ? "正在出题..." : "🎯 基于当前文档出题"}
+        </button>
+        {#if quizItems.length > 0}
+          <span class="quiz-score">得分 {quizScore}/{quizItems.length}（已答 {quizAnsweredCount}）</span>
+          <button type="button" class="chip" on:click={exportQuizToTab} title="导出题目与解析为 Markdown">📤 导出</button>
+          <button type="button" class="chip" on:click={clearQuiz} title="清空当前自测记录">清空</button>
+        {/if}
+      </div>
+      {#if quizError}
+        <div class="msg-err">⚠ {quizError}</div>
+      {:else if quizItems.length === 0 && !quizBusy}
+        <div class="welcome">点击上方按钮，AI 会针对当前文档的核心机制与易错点生成 4 道自测题，作答后可点击直达原文依据。</div>
+      {:else}
+        {#each quizItems as q, qi}
+          <div class="quiz-card">
+            <div class="q-title">{qi + 1}. {q.question}</div>
+            <div class="q-opts">
+              {#each q.options as opt, oi}
+                {@const picked = quizAnswers[qi]}
+                <button
+                  type="button"
+                  class="q-opt"
+                  class:correct={picked !== undefined && oi === q.answerIndex}
+                  class:wrong={picked === oi && oi !== q.answerIndex}
+                  on:click={() => selectQuizAnswer(qi, oi)}
+                >{opt}</button>
+              {/each}
+            </div>
+            {#if quizAnswers[qi] !== undefined}
+              <div class="q-exp">
+                <div>{q.explanation}</div>
+                {#if q.line || q.headingId}
+                  <button
+                    type="button"
+                    class="mm-link"
+                    on:click={() => {
+                      if (q.line && q.line > 0) onJumpLine(q.line - 1);
+                      else if (q.headingId) onJumpHeading(slugify(q.headingId));
+                    }}
+                  >📍 跳转到原文依据{q.line ? ` (第 ${q.line} 行)` : ""}</button>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/each}
+      {/if}
+    </div>
+  {:else}
+    <div class="notes-pane">
+      <div class="notes-head">
+        <button
+          type="button"
+          class="chip"
+          disabled={$currentAnnotations.length === 0}
+          on:click={exportNotesToTab}
+        >📤 导出为读书笔记 (.md)</button>
+        <button
+          type="button"
+          class="chip"
+          disabled={$currentAnnotations.length === 0}
+          on:click={() => void clearSidecarAnnotations($doc.path)}
+        >清空</button>
+      </div>
+      {#if $currentAnnotations.length === 0}
+        <div class="welcome">
+          阅读区划词选择「🟡/🔵/🔴」或「📌 批注」即可添加无侵入伴生批注——**绝对不会修改原 Markdown 文件**。
+        </div>
+      {:else}
+        {#each $currentAnnotations as ann (ann.id)}
+          <div class="note-card">
+            <div class="nc-head">
+              <span class="nc-dot {ann.color}"></span>
+              <button type="button" class="nc-jump" on:click={() => jumpToQuote(ann.quote)}>跳转原文 ↗</button>
+              <button
+                type="button"
+                class="nc-del"
+                on:click={() => void removeSidecarAnnotation($doc.path, ann.id)}
+              >×</button>
+            </div>
+            <blockquote class="nc-quote">{ann.quote}</blockquote>
+            {#if ann.note}
+              <div class="nc-body">{ann.note}</div>
+            {/if}
+          </div>
+        {/each}
+      {/if}
+    </div>
+  {/if}
+</aside>
+
+<style>
+  .ai-panel {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-width: 0;
+    background: var(--bg);
+    font-size: 13px;
+  }
+  .ai-head {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0.45rem 0.55rem;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .prof-sel {
+    flex: 1;
+    min-width: 0;
+    height: 26px;
+    padding: 0 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+    color: var(--fg);
+    font-size: 12px;
+  }
+  .pill-btn {
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 12px;
+    border: 1px solid var(--border-soft);
+    color: var(--fg-soft);
+    font-size: 11.5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .pill-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+  .pop-ctrl-wrap {
+    position: relative;
+  }
+  .pop-ctrl-menu {
+    position: absolute;
+    right: 0;
+    top: 28px;
+    width: 175px;
+    padding: 4px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow);
+    z-index: 80;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .pc-item {
+    width: 100%;
+    text-align: left;
+    padding: 4px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--fg-soft);
+    cursor: pointer;
+  }
+  .pc-item:hover {
+    background: var(--bg-soft);
+    color: var(--fg);
+  }
+  .pc-item.selected {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .pc-item.danger {
+    color: var(--danger);
+  }
+  .icon-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 4px;
+    color: var(--fg-muted);
+    cursor: pointer;
+  }
+  .icon-btn:hover {
+    background: var(--bg-soft);
+    color: var(--fg);
+  }
+  .cc-live-bar {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 0.55rem;
+    background: var(--bg-soft);
+    border-bottom: 1px solid var(--border-soft);
+    font-size: 11px;
+    color: var(--fg-soft);
+  }
+  .cc-live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--fg-muted);
+    flex-shrink: 0;
+  }
+  .cc-live-dot.on {
+    background: #1a7f37;
+  }
+  .cc-live-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cc-refresh-btn {
+    padding: 0 4px;
+    font-size: 12px;
+    color: var(--fg-muted);
+    cursor: pointer;
+    border-radius: 3px;
+  }
+  .cc-refresh-btn:hover:not(:disabled) {
+    color: var(--accent);
+    background: var(--bg);
+  }
+  .msg-meta {
+    margin-left: auto;
+    font-size: 10.5px;
+    color: var(--fg-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 165px;
+  }
+  .ai-tabs {
+    display: flex;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .atab {
+    flex: 1;
+    padding: 0.4rem 0;
+    font-size: 12px;
+    color: var(--fg-muted);
+    border-bottom: 2px solid transparent;
+    cursor: pointer;
+  }
+  .atab.active {
+    color: var(--fg);
+    border-bottom-color: var(--accent);
+    font-weight: 600;
+  }
+  .scope-bar {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0.4rem 0.55rem 0.2rem;
+    position: relative;
+  }
+  .scope-sel {
+    flex: 1;
+    height: 24px;
+    padding: 0 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+    color: var(--fg-soft);
+    font-size: 11.5px;
+  }
+  .at-wrap {
+    position: relative;
+  }
+  .file-pop {
+    position: absolute;
+    right: 0;
+    top: 28px;
+    width: 270px;
+    max-height: 290px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    box-shadow: var(--shadow);
+    z-index: 60;
+    padding: 4px;
+  }
+  .fp-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 6px;
+    font-size: 12px;
+    color: var(--fg-soft);
+    cursor: pointer;
+  }
+  .fp-item:hover {
+    background: var(--bg-soft);
+  }
+  .fp-empty {
+    padding: 6px;
+    font-size: 12px;
+    color: var(--fg-muted);
+  }
+  .action-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 0.3rem 0.55rem 0.45rem;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .chip,
+  .chip-sel {
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 5px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+    color: var(--fg-soft);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .chip:hover:not(:disabled),
+  .chip-sel:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .chip.primary {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+  }
+  .msg-list,
+  .quiz-pane,
+  .notes-pane {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0.6rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+  .welcome {
+    padding: 0.85rem;
+    border-radius: 8px;
+    background: var(--bg-soft);
+    color: var(--fg-soft);
+    font-size: 12.5px;
+    line-height: 1.6;
+  }
+  .w-title {
+    font-weight: 600;
+    color: var(--fg);
+    margin-bottom: 0.35rem;
+  }
+  .w-tips {
+    margin-top: 0.45rem;
+    font-size: 11.5px;
+    color: var(--fg-muted);
+  }
+  .msg-user {
+    align-self: flex-end;
+    background: var(--accent-soft);
+    color: var(--fg);
+    padding: 0.45rem 0.65rem;
+    border-radius: 8px;
+    font-size: 12.5px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .msg-prose {
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .msg-err {
+    padding: 0.45rem 0.6rem;
+    border-radius: 6px;
+    background: rgba(207, 34, 46, 0.1);
+    color: var(--danger);
+    font-size: 12px;
+  }
+  .mindmap-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 0.35rem;
+  }
+  .mm-link {
+    padding: 2px 7px;
+    border-radius: 4px;
+    background: var(--bg-soft);
+    border: 1px solid var(--border-soft);
+    color: var(--accent);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .mm-link:hover {
+    border-color: var(--accent);
+  }
+  .msg-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    margin-top: 0.3rem;
+  }
+  .ma-btn {
+    font-size: 11px;
+    color: var(--fg-muted);
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border-soft);
+    cursor: pointer;
+  }
+  .ma-btn:hover {
+    color: var(--fg);
+    background: var(--bg-soft);
+  }
+  .input-resizer {
+    height: 8px;
+    flex-shrink: 0;
+    cursor: row-resize;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-top: 1px solid var(--border-soft);
+    background: var(--bg);
+  }
+  .input-resizer::after {
+    content: "";
+    width: 36px;
+    height: 3px;
+    border-radius: 3px;
+    background: var(--border);
+    opacity: 0.75;
+    transition: opacity 0.15s, background 0.15s, width 0.15s;
+  }
+  .input-resizer:hover::after,
+  .input-resizer.dragging::after {
+    opacity: 1;
+    width: 52px;
+    background: var(--accent);
+  }
+  .input-resizer:hover,
+  .input-resizer.dragging {
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+  .input-area {
+    display: flex;
+    gap: 6px;
+    padding: 0.25rem 0.55rem 0.5rem;
+    align-items: flex-end;
+  }
+  .chat-input {
+    flex: 1;
+    min-height: 48px;
+    max-height: 360px;
+    overflow-y: auto;
+    box-sizing: border-box;
+    resize: none;
+    padding: 0.4rem 0.55rem;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-soft);
+    color: var(--fg);
+    font-family: inherit;
+    font-size: 12.5px;
+    line-height: 1.45;
+    outline: none;
+  }
+  .chat-input:focus {
+    border-color: var(--accent);
+  }
+  .send-btn {
+    height: 32px;
+    padding: 0 10px;
+    border-radius: 6px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 12px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .send-btn.stop {
+    background: var(--danger);
+  }
+  .send-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .quiz-head,
+  .notes-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .quiz-score {
+    font-size: 12px;
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .quiz-card,
+  .note-card {
+    padding: 0.6rem;
+    border-radius: 7px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+  .q-title {
+    font-weight: 600;
+    font-size: 12.5px;
+    color: var(--fg);
+  }
+  .q-opts {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .q-opt {
+    text-align: left;
+    padding: 0.32rem 0.5rem;
+    border-radius: 5px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg);
+    color: var(--fg-soft);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .q-opt:hover {
+    border-color: var(--accent);
+  }
+  .q-opt.correct {
+    background: rgba(26, 127, 55, 0.14);
+    border-color: #1a7f37;
+    color: var(--fg);
+  }
+  .q-opt.wrong {
+    background: rgba(207, 34, 46, 0.14);
+    border-color: var(--danger);
+  }
+  .q-exp {
+    font-size: 12px;
+    color: var(--fg-soft);
+    line-height: 1.5;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    align-items: flex-start;
+  }
+  .nc-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .nc-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+  }
+  .nc-dot.yellow {
+    background: #facc15;
+  }
+  .nc-dot.blue {
+    background: #3b82f6;
+  }
+  .nc-dot.red {
+    background: #ef4444;
+  }
+  .nc-jump {
+    font-size: 11.5px;
+    color: var(--accent);
+    cursor: pointer;
+  }
+  .nc-del {
+    margin-left: auto;
+    color: var(--fg-muted);
+    cursor: pointer;
+  }
+  .nc-quote {
+    margin: 0;
+    padding-left: 0.5rem;
+    border-left: 2px solid var(--border);
+    color: var(--fg-soft);
+    font-size: 12px;
+  }
+  .nc-body {
+    font-size: 12px;
+    color: var(--fg);
+  }
+  .repo-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 0.15rem 0.55rem 0.25rem;
+  }
+  .repo-add-btn {
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 4px;
+    border: 1px dashed var(--border);
+    background: var(--bg-soft);
+    color: var(--fg-soft);
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .repo-add-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .repo-hint {
+    font-size: 11px;
+    color: var(--fg-muted);
+  }
+  .repo-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    max-width: 170px;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: var(--accent-soft);
+    border: 1px solid var(--border-soft);
+    font-size: 11px;
+    color: var(--fg);
+  }
+  .rc-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .rc-del {
+    color: var(--fg-muted);
+    cursor: pointer;
+    font-size: 12px;
+    line-height: 1;
+  }
+  .rc-del:hover {
+    color: var(--danger);
+  }
+  .fp-head {
+    padding: 4px;
+    border-bottom: 1px solid var(--border-soft);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .fp-search {
+    width: 100%;
+    height: 24px;
+    padding: 0 6px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--bg-soft);
+    color: var(--fg);
+    font-size: 11.5px;
+    outline: none;
+    box-sizing: border-box;
+  }
+  .fp-tools {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--fg-muted);
+  }
+  .fp-code-toggle {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+  }
+  .fp-clear {
+    font-size: 11px;
+    color: var(--accent);
+    cursor: pointer;
+  }
+  .fp-list {
+    max-height: 210px;
+    overflow-y: auto;
+  }
+  .fp-path {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .fp-src {
+    font-size: 10px;
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: var(--bg-soft);
+    color: var(--fg-muted);
+    flex-shrink: 0;
+  }
+  .tool-wrap {
+    position: relative;
+  }
+  .tool-menu {
+    position: absolute;
+    right: 0;
+    top: 28px;
+    width: 235px;
+    padding: 5px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow);
+    z-index: 85;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .tm-head {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 5px 5px;
+    border-bottom: 1px solid var(--border-soft);
+    font-size: 11px;
+    color: var(--fg-muted);
+  }
+  .tm-dir {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tm-refresh {
+    color: var(--fg-muted);
+    cursor: pointer;
+    padding: 0 4px;
+  }
+  .tm-safety {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 6px;
+    margin: 2px 0;
+    border-radius: 4px;
+    background: rgba(26, 127, 55, 0.1);
+    color: var(--fg);
+    font-size: 11px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .tm-safety.unsafe {
+    background: rgba(207, 34, 46, 0.1);
+    color: var(--danger);
+  }
+  .tm-sel {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 6px;
+    border-radius: 4px;
+    background: var(--accent-soft);
+    font-size: 11px;
+    color: var(--fg);
+  }
+  .tm-sel span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tm-clear-sel {
+    color: var(--fg-muted);
+    cursor: pointer;
+  }
+  .tm-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 5px 7px;
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--fg);
+    cursor: pointer;
+    text-align: left;
+  }
+  .tm-item:hover:not(:disabled) {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .tm-item.disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+  .tm-tag {
+    font-size: 10.5px;
+    color: var(--fg-muted);
+  }
+  .tm-empty {
+    padding: 6px;
+    font-size: 11.5px;
+    color: var(--fg-muted);
+  }
+  .tool-toast {
+    margin: 0.25rem 0.55rem 0;
+    padding: 4px 8px;
+    border-radius: 5px;
+    background: rgba(26, 127, 55, 0.12);
+    border: 1px solid rgba(26, 127, 55, 0.35);
+    color: var(--fg);
+    font-size: 11.5px;
+  }
+</style>
