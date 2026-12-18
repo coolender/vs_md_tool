@@ -1,32 +1,23 @@
 import { writable, get } from "svelte/store";
 import { isTauri } from "../tauri/fs.ts";
 import { basename } from "../utils.ts";
+import { hashPath, legacyHashPath } from "./history.ts";
 import type { SidecarAnnotation, SidecarColor, XRayItem } from "./types.ts";
 
 export const currentAnnotations = writable<SidecarAnnotation[]>([]);
 
-/** FNV-1a 路径哈希，把伴生批注独立存到应用数据目录而不修改仓库原文件 */
-function hashPath(path: string): string {
-  const norm = path.replace(/\\/g, "/").toLowerCase();
-  let h = 0x811c9dc5;
-  for (let i = 0; i < norm.length; i++) {
-    h ^= norm.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
+function browserKey(path: string, useLegacy = false): string {
+  return `vsmreader.ann.${useLegacy ? legacyHashPath(path) : hashPath(path)}`;
 }
 
-function browserKey(path: string): string {
-  return `vsmreader.ann.${hashPath(path)}`;
-}
-
-async function tauriAnnPath(path: string): Promise<string | null> {
+async function tauriAnnPath(path: string, useLegacy = false): Promise<string | null> {
   if (!isTauri) return null;
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     const dir = await invoke<string | null>("app_data_dir");
     if (!dir) return null;
-    return `${dir.replace(/[\\/]+$/, "")}/annotations/${hashPath(path)}.json`;
+    const h = useLegacy ? legacyHashPath(path) : hashPath(path);
+    return `${dir.replace(/[\\/]+$/, "")}/annotations/${h}.json`;
   } catch {
     return null;
   }
@@ -38,10 +29,11 @@ export async function loadAnnotationsForPath(path: string | null): Promise<void>
     return;
   }
   if (isTauri) {
-    const file = await tauriAnnPath(path);
-    if (file) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    for (const useLegacy of [false, true]) {
+      const file = await tauriAnnPath(path, useLegacy);
+      if (!file) continue;
       try {
-        const { invoke } = await import("@tauri-apps/api/core");
         const text = await invoke<string>("read_text_file", { path: file });
         const arr = JSON.parse(text);
         if (Array.isArray(arr)) {
@@ -49,23 +41,30 @@ export async function loadAnnotationsForPath(path: string | null): Promise<void>
           return;
         }
       } catch {
-        /* 暂无批注 */
+        /* 继续尝试兼容路径 */
       }
     }
     currentAnnotations.set([]);
     return;
   }
-  try {
-    const raw = localStorage.getItem(browserKey(path));
-    currentAnnotations.set(raw ? JSON.parse(raw) : []);
-  } catch {
-    currentAnnotations.set([]);
+  for (const useLegacy of [false, true]) {
+    try {
+      const raw = localStorage.getItem(browserKey(path, useLegacy));
+      if (raw) {
+        currentAnnotations.set(JSON.parse(raw));
+        return;
+      }
+    } catch {
+      /* ignore */
+    }
   }
+  currentAnnotations.set([]);
 }
 
 async function persistAnnotations(path: string, list: SidecarAnnotation[]): Promise<void> {
   if (isTauri) {
-    const file = await tauriAnnPath(path);
+    const file = await tauriAnnPath(path, false);
+    const legacyFile = await tauriAnnPath(path, true);
     if (!file) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -77,14 +76,18 @@ async function persistAnnotations(path: string, list: SidecarAnnotation[]): Prom
           content: JSON.stringify(list, null, 2),
         });
       }
+      if (legacyFile && legacyFile !== file) {
+        await invoke("delete_file", { path: legacyFile }).catch(() => false);
+      }
     } catch {
       /* ignore */
     }
     return;
   }
   try {
-    if (list.length === 0) localStorage.removeItem(browserKey(path));
-    else localStorage.setItem(browserKey(path), JSON.stringify(list));
+    if (list.length === 0) localStorage.removeItem(browserKey(path, false));
+    else localStorage.setItem(browserKey(path, false), JSON.stringify(list));
+    localStorage.removeItem(browserKey(path, true));
   } catch {
     /* ignore */
   }

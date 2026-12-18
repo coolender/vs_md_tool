@@ -1,7 +1,34 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
 use tauri::{AppHandle, Manager, State};
+
+static TMP_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// 原子写文件：先写同目录临时文件再 rename，避免快速保存/崩溃时产生半截 JSON 或损坏文档。
+pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+    }
+    let fname = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let seq = TMP_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let tmp = path.with_file_name(format!(".{fname}.vsmtmp.{pid}.{seq}"));
+
+    fs::write(&tmp, bytes).map_err(|e| format!("写入失败: {e}"))?;
+    if fs::rename(&tmp, path).is_err() {
+        // 极端情况下（如目标临时被占用）回退直接覆盖，随后清理临时文件
+        let direct = fs::write(path, bytes);
+        let _ = fs::remove_file(&tmp);
+        direct.map_err(|e| format!("写入失败: {e}"))?;
+    }
+    Ok(())
+}
 
 /// 应用共享状态
 pub struct AppState {
@@ -75,7 +102,7 @@ pub fn write_recent(app: AppHandle, state: State<AppState>, list: Vec<String>) -
         let _ = fs::create_dir_all(parent);
     }
     match serde_json::to_string_pretty(&list) {
-        Ok(s) => fs::write(&path, s).is_ok(),
+        Ok(s) => write_file_atomic(&path, s.as_bytes()).is_ok(),
         Err(_) => false,
     }
 }
@@ -174,10 +201,7 @@ pub fn read_text_file(path: String) -> Result<String, String> {
 /// 用于：保存、另存为。返回写入的路径。
 #[tauri::command]
 pub fn write_text_file(path: String, content: String) -> Result<String, String> {
-    if let Some(parent) = std::path::Path::new(&path).parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
-    }
-    fs::write(&path, &content).map_err(|e| format!("写入失败: {e}"))?;
+    write_file_atomic(Path::new(&path), content.as_bytes())?;
     Ok(path)
 }
 
@@ -247,10 +271,7 @@ pub fn parent_dir(path: String) -> Option<String> {
 /// 写入二进制文件（用于粘贴图片保存到本地）。
 #[tauri::command]
 pub fn write_binary_file(path: String, data: Vec<u8>) -> Result<String, String> {
-    if let Some(parent) = std::path::Path::new(&path).parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
-    }
-    fs::write(&path, &data).map_err(|e| format!("写入失败: {e}"))?;
+    write_file_atomic(Path::new(&path), &data)?;
     Ok(path)
 }
 
@@ -269,4 +290,235 @@ pub fn delete_file(path: String) -> bool {
 pub fn dir_of(path: String) -> Option<String> {
     let p = std::path::Path::new(&path);
     p.parent().map(|x| x.to_string_lossy().into_owned())
+}
+
+#[derive(serde::Serialize, Debug, Clone)]
+pub struct StorageStats {
+    pub data_dir: String,
+    pub portable: bool,
+    pub ai_history_files: usize,
+    pub ai_history_bytes: u64,
+    pub annotation_files: usize,
+    pub annotation_bytes: u64,
+    pub draft_files: usize,
+    pub draft_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(serde::Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct PruneResult {
+    pub removed_orphans: usize,
+    pub removed_overflow: usize,
+    pub freed_bytes: u64,
+}
+
+fn dir_usage(dir: &Path, ext_filter: Option<&str>) -> (usize, u64) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    for ent in rd.flatten() {
+        let Ok(ft) = ent.file_type() else {
+            continue;
+        };
+        if !ft.is_file() {
+            continue;
+        }
+        if let Some(ext) = ext_filter {
+            let name = ent.file_name().to_string_lossy().to_ascii_lowercase();
+            if !name.ends_with(ext) {
+                continue;
+            }
+        }
+        count += 1;
+        bytes += ent.metadata().map(|m| m.len()).unwrap_or(0);
+    }
+    (count, bytes)
+}
+
+#[tauri::command]
+pub fn get_storage_stats(app: AppHandle, state: State<AppState>) -> StorageStats {
+    let root = data_dir(&app, state.portable);
+    let (ai_history_files, ai_history_bytes) = dir_usage(&root.join("ai_history"), Some(".json"));
+    let (annotation_files, annotation_bytes) = dir_usage(&root.join("annotations"), Some(".json"));
+    let (draft_files, draft_bytes) = dir_usage(&root.join("drafts"), Some(".md"));
+    let (_, root_files_bytes) = dir_usage(&root, None);
+    let total_bytes = root_files_bytes + ai_history_bytes + annotation_bytes + draft_bytes;
+
+    StorageStats {
+        data_dir: root.to_string_lossy().into_owned(),
+        portable: state.portable,
+        ai_history_files,
+        ai_history_bytes,
+        annotation_files,
+        annotation_bytes,
+        draft_files,
+        draft_bytes,
+        total_bytes,
+    }
+}
+
+pub(crate) fn prune_ai_history_dir(
+    dir: &Path,
+    remove_orphans: bool,
+    max_keep: usize,
+) -> PruneResult {
+    let mut res = PruneResult {
+        removed_orphans: 0,
+        removed_overflow: 0,
+        freed_bytes: 0,
+    };
+    let Ok(rd) = fs::read_dir(dir) else {
+        return res;
+    };
+
+    let mut survivors: Vec<(PathBuf, u64, u64)> = Vec::new();
+    for ent in rd.flatten() {
+        let path = ent.path();
+        let name = ent.file_name().to_string_lossy().to_ascii_lowercase();
+        if !path.is_file() || !name.ends_with(".json") {
+            continue;
+        }
+        let size = ent.metadata().map(|m| m.len()).unwrap_or(0);
+        let fallback_ts = ent
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
+        let parsed = fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+
+        let doc_path = parsed
+            .as_ref()
+            .and_then(|v| v.get("docPath"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if remove_orphans {
+            if let Some(dp) = doc_path.as_ref() {
+                if !Path::new(dp).exists() {
+                    if fs::remove_file(&path).is_ok() {
+                        res.removed_orphans += 1;
+                        res.freed_bytes += size;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let updated_at = parsed
+            .as_ref()
+            .and_then(|v| v.get("updatedAt"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(fallback_ts);
+
+        survivors.push((path, updated_at, size));
+    }
+
+    if max_keep > 0 && survivors.len() > max_keep {
+        survivors.sort_by(|a, b| b.1.cmp(&a.1));
+        for (old_path, _ts, size) in survivors.into_iter().skip(max_keep) {
+            if fs::remove_file(&old_path).is_ok() {
+                res.removed_overflow += 1;
+                res.freed_bytes += size;
+            }
+        }
+    }
+
+    res
+}
+
+#[tauri::command]
+pub fn prune_ai_cache(
+    app: AppHandle,
+    state: State<AppState>,
+    remove_orphans: Option<bool>,
+    max_keep: Option<usize>,
+) -> PruneResult {
+    let dir = data_dir(&app, state.portable).join("ai_history");
+    prune_ai_history_dir(
+        &dir,
+        remove_orphans.unwrap_or(true),
+        max_keep.unwrap_or(200),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_file_atomic_overwrites_cleanly_without_leftover_tmp() {
+        let tmp = std::env::temp_dir().join("vsmreader_atomic_write_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let target = tmp.join("ai.json");
+        write_file_atomic(&target, br#"{"v":1}"#).unwrap();
+        write_file_atomic(&target, br#"{"v":2,"ok":true}"#).unwrap();
+
+        let content = fs::read_to_string(&target).unwrap();
+        assert_eq!(content, r#"{"v":2,"ok":true}"#);
+
+        let entries: Vec<_> = fs::read_dir(&tmp)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["ai.json".to_string()]);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn prune_ai_history_dir_removes_orphans_and_trims_oldest_lru() {
+        let tmp = std::env::temp_dir().join("vsmreader_prune_test");
+        let _ = fs::remove_dir_all(&tmp);
+        let hist_dir = tmp.join("ai_history");
+        fs::create_dir_all(&hist_dir).unwrap();
+
+        let real_doc = tmp.join("real_doc.md");
+        fs::write(&real_doc, "# Live Doc\n").unwrap();
+        let real_doc_str = real_doc.to_string_lossy().replace('\\', "/");
+
+        // Orphan entry pointing to missing doc
+        fs::write(
+            hist_dir.join("orphan.json"),
+            r#"{"docPath":"Z:/__missing_vsmreader_doc__.md","updatedAt":9000}"#,
+        )
+        .unwrap();
+        // Three valid entries with increasing updatedAt
+        fs::write(
+            hist_dir.join("old.json"),
+            format!(r#"{{"docPath":"{real_doc_str}","updatedAt":100}}"#),
+        )
+        .unwrap();
+        fs::write(
+            hist_dir.join("mid.json"),
+            format!(r#"{{"docPath":"{real_doc_str}","updatedAt":200}}"#),
+        )
+        .unwrap();
+        fs::write(
+            hist_dir.join("new.json"),
+            format!(r#"{{"docPath":"{real_doc_str}","updatedAt":300}}"#),
+        )
+        .unwrap();
+
+        let res = prune_ai_history_dir(&hist_dir, true, 2);
+        assert_eq!(res.removed_orphans, 1);
+        assert_eq!(res.removed_overflow, 1);
+        assert!(res.freed_bytes > 0);
+        assert!(!hist_dir.join("orphan.json").exists());
+        assert!(!hist_dir.join("old.json").exists());
+        assert!(hist_dir.join("mid.json").exists());
+        assert!(hist_dir.join("new.json").exists());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

@@ -79,6 +79,8 @@ pub fn run() {
             commands::write_binary_file,
             commands::delete_file,
             commands::dir_of,
+            commands::get_storage_stats,
+            commands::prune_ai_cache,
             assoc::register_md_association,
             assoc::is_md_association_registered,
             assoc::unregister_md_association,

@@ -7,9 +7,16 @@
     popoverMute,
     unmutePopoverAll,
   } from "./store.ts";
+  import { onMount } from "svelte";
   import { PROVIDER_PRESETS } from "./presets.ts";
   import { completeAiChat, detectCcSwitchConfigs } from "./client.ts";
-  import { clearAllAiHistory } from "./history.ts";
+  import {
+    clearAllAiHistory,
+    getStorageStats,
+    pruneAiCache,
+    type StorageStats,
+  } from "./history.ts";
+  import { isTauri } from "../tauri/fs.ts";
   import { t, tr } from "../i18n/index.ts";
   import type {
     AiProfile,
@@ -32,6 +39,23 @@
   let ccFeedback = "";
   let ccError = "";
   let clearHistMsg = "";
+  let storageStats: StorageStats | null = null;
+  let copiedDataDir = false;
+
+  async function refreshStorageStats() {
+    if (!isTauri) return;
+    storageStats = await getStorageStats();
+  }
+
+  onMount(() => {
+    void refreshStorageStats();
+  });
+
+  function formatKb(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
 
   $: activeProfile = getActiveProfile($aiConfig);
   $: isLiveFollow =
@@ -232,6 +256,29 @@
     if (!window.confirm("确定清空所有文档缓存的 AI 对话、自测与 X 光记录吗？")) return;
     const n = await clearAllAiHistory();
     clearHistMsg = n > 0 ? `✓ 已清理 ${n} 份缓存` : "✓ 已清理内存缓存";
+    await refreshStorageStats();
+  }
+
+  async function handlePruneAiCache() {
+    const res = await pruneAiCache(true, 200);
+    if (!res) return;
+    const totalRemoved = res.removed_orphans + res.removed_overflow;
+    clearHistMsg =
+      totalRemoved > 0
+        ? `✓ 已清理 ${totalRemoved} 条失效/过期缓存（释放 ${formatKb(res.freed_bytes)}）`
+        : "✓ 所有缓存均有效且未超限，无需清理";
+    await refreshStorageStats();
+  }
+
+  async function copyDataDirPath() {
+    if (!storageStats?.data_dir) return;
+    try {
+      await navigator.clipboard?.writeText(storageStats.data_dir);
+      copiedDataDir = true;
+      setTimeout(() => (copiedDataDir = false), 1400);
+    } catch {
+      /* ignore */
+    }
   }
 </script>
 
@@ -505,13 +552,36 @@
         />
         <span>自动保存每篇文档的 AI 对话、自测与 X 光记录（独立缓存，不修改原文档）</span>
       </label>
-      <div class="hist-clear-row">
-        <button type="button" class="ai-test-btn" on:click={handleClearAllAiHistory}>
-          🗑 清空全部 AI 缓存
-        </button>
-        {#if clearHistMsg}
-          <span class="cc-msg ok">{clearHistMsg}</span>
+      <div class="storage-box">
+        {#if storageStats}
+          <div class="storage-meta" title={storageStats.data_dir}>
+            本地缓存（{storageStats.portable ? "便携 data/" : "应用数据目录"}）：AI 历史 {storageStats.ai_history_files} 篇 ({formatKb(storageStats.ai_history_bytes)}) · 伴生批注 {storageStats.annotation_files} 篇 · 草稿 {storageStats.draft_files} 份 · 共 {formatKb(storageStats.total_bytes)}
+          </div>
         {/if}
+        <div class="hist-clear-row">
+          {#if isTauri}
+            <button
+              type="button"
+              class="ai-test-btn"
+              on:click={() => void handlePruneAiCache()}
+              title="仅删除源文档已不存在的失效 AI 缓存，或清理超出 200 篇上限的最旧记录，不影响正在阅读的文档"
+            >🧹 清理失效记录</button>
+          {/if}
+          <button type="button" class="ai-test-btn" on:click={() => void handleClearAllAiHistory()}>
+            🗑 清空全部 AI 缓存
+          </button>
+          {#if storageStats?.data_dir}
+            <button
+              type="button"
+              class="ai-test-btn"
+              on:click={() => void copyDataDirPath()}
+              title={storageStats.data_dir}
+            >{copiedDataDir ? "✓ 已复制路径" : "📋 复制数据目录"}</button>
+          {/if}
+          {#if clearHistMsg}
+            <span class="cc-msg ok">{clearHistMsg}</span>
+          {/if}
+        </div>
       </div>
     </div>
 
@@ -793,11 +863,22 @@
     padding-top: 0.25rem;
     border-top: 1px dashed var(--border-soft);
   }
+  .storage-box {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    margin-top: 0.15rem;
+  }
+  .storage-meta {
+    font-size: 11px;
+    color: var(--fg-muted);
+    line-height: 1.4;
+  }
   .hist-clear-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 0.5rem;
-    margin-top: 0.1rem;
+    gap: 0.4rem;
   }
   .mute-banner {
     display: flex;

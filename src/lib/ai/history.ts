@@ -9,19 +9,30 @@ import type {
 
 const MAX_MESSAGES = 60;
 const BROWSER_PREFIX = "vsmreader.ai_hist.";
+let saveCountSincePrune = 0;
 
 /** 按文档路径或未命名标签 ID 缓存（即使关闭后切标签也能无损恢复） */
 const memorySessions = new Map<string, DocAiSession>();
 
-/** FNV-1a 32-bit 路径哈希，存入应用数据目录 ai_history/，绝不污染文档原仓库 */
-export function hashPath(path: string): string {
-  const norm = path.replace(/\\/g, "/").toLowerCase();
-  let h = 0x811c9dc5;
-  for (let i = 0; i < norm.length; i++) {
-    h ^= norm.charCodeAt(i);
+function fnv1a32(str: string, seed = 0x811c9dc5): string {
+  let h = seed >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
     h = Math.imul(h, 0x01000193);
   }
   return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+/** 兼容旧版 32-bit FNV-1a 路径哈希（8 位十六进制） */
+export function legacyHashPath(path: string): string {
+  const norm = path.replace(/\\/g, "/").toLowerCase();
+  return fnv1a32(norm, 0x811c9dc5);
+}
+
+/** 64-bit 双路 FNV-1a 路径哈希（16 位十六进制，消除 32 位哈希碰撞风险） */
+export function hashPath(path: string): string {
+  const norm = path.replace(/\\/g, "/").toLowerCase();
+  return `${fnv1a32(norm, 0x811c9dc5)}${fnv1a32(`\u0000${norm}`, 0x9e3779b9)}`;
 }
 
 function sessionMemoryKey(tabId: string, docPath: string | null): string {
@@ -31,8 +42,16 @@ function sessionMemoryKey(tabId: string, docPath: string | null): string {
   return `tab:${tabId || "default"}`;
 }
 
-function browserKey(docPath: string): string {
-  return `${BROWSER_PREFIX}${hashPath(docPath)}`;
+function browserKey(docPath: string, useLegacy = false): string {
+  return `${BROWSER_PREFIX}${useLegacy ? legacyHashPath(docPath) : hashPath(docPath)}`;
+}
+
+function matchesDocPath(savedDocPath: string | undefined, expectedDocPath: string): boolean {
+  if (!savedDocPath || !savedDocPath.trim()) return true;
+  return (
+    savedDocPath.trim().replace(/\\/g, "/").toLowerCase() ===
+    expectedDocPath.trim().replace(/\\/g, "/").toLowerCase()
+  );
 }
 
 async function tauriHistoryDir(): Promise<string | null> {
@@ -47,9 +66,9 @@ async function tauriHistoryDir(): Promise<string | null> {
   }
 }
 
-async function tauriHistoryPath(docPath: string): Promise<string | null> {
+async function tauriHistoryPath(docPath: string, useLegacy = false): Promise<string | null> {
   const dir = await tauriHistoryDir();
-  return dir ? `${dir}/${hashPath(docPath)}.json` : null;
+  return dir ? `${dir}/${useLegacy ? legacyHashPath(docPath) : hashPath(docPath)}.json` : null;
 }
 
 export function sanitizeSession(
@@ -133,32 +152,36 @@ export async function loadDocAiSession(
 
   if (docPath && persistEnabled) {
     if (isTauri) {
-      const file = await tauriHistoryPath(docPath);
-      if (file) {
+      const { invoke } = await import("@tauri-apps/api/core");
+      for (const useLegacy of [false, true]) {
+        const file = await tauriHistoryPath(docPath, useLegacy);
+        if (!file) continue;
         try {
-          const { invoke } = await import("@tauri-apps/api/core");
           const raw = await invoke<string>("read_text_file", { path: file });
           const clean = sanitizeSession(JSON.parse(raw));
+          if (!matchesDocPath(clean.docPath, docPath)) continue;
           if (!isSessionEmpty(clean)) {
             memorySessions.set(memKey, clean);
           }
           return clean;
         } catch {
-          /* 暂无历史记录 */
+          /* 继续尝试兼容路径 */
         }
       }
     } else if (typeof localStorage !== "undefined") {
-      try {
-        const raw = localStorage.getItem(browserKey(docPath));
-        if (raw) {
+      for (const useLegacy of [false, true]) {
+        try {
+          const raw = localStorage.getItem(browserKey(docPath, useLegacy));
+          if (!raw) continue;
           const clean = sanitizeSession(JSON.parse(raw));
+          if (!matchesDocPath(clean.docPath, docPath)) continue;
           if (!isSessionEmpty(clean)) {
             memorySessions.set(memKey, clean);
           }
           return clean;
+        } catch {
+          /* ignore */
         }
-      } catch {
-        /* ignore */
       }
     }
   }
@@ -188,17 +211,29 @@ export async function saveDocAiSession(
   if (!docPath || !persistEnabled) return;
 
   if (isTauri) {
-    const file = await tauriHistoryPath(docPath);
+    const file = await tauriHistoryPath(docPath, false);
+    const legacyFile = await tauriHistoryPath(docPath, true);
     if (!file) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       if (isSessionEmpty(clean)) {
         await invoke("delete_file", { path: file });
+        if (legacyFile && legacyFile !== file) {
+          await invoke("delete_file", { path: legacyFile }).catch(() => false);
+        }
       } else {
         await invoke("write_text_file", {
           path: file,
           content: JSON.stringify(clean, null, 2),
         });
+        if (legacyFile && legacyFile !== file) {
+          await invoke("delete_file", { path: legacyFile }).catch(() => false);
+        }
+        saveCountSincePrune++;
+        if (saveCountSincePrune >= 20) {
+          saveCountSincePrune = 0;
+          void invoke("prune_ai_cache", { removeOrphans: false, maxKeep: 200 }).catch(() => null);
+        }
       }
     } catch {
       /* ignore */
@@ -209,9 +244,11 @@ export async function saveDocAiSession(
   if (typeof localStorage !== "undefined") {
     try {
       if (isSessionEmpty(clean)) {
-        localStorage.removeItem(browserKey(docPath));
+        localStorage.removeItem(browserKey(docPath, false));
+        localStorage.removeItem(browserKey(docPath, true));
       } else {
-        localStorage.setItem(browserKey(docPath), JSON.stringify(clean));
+        localStorage.setItem(browserKey(docPath, false), JSON.stringify(clean));
+        localStorage.removeItem(browserKey(docPath, true));
       }
     } catch {
       /* ignore */
@@ -228,23 +265,66 @@ export async function clearDocAiSession(
 
   if (!docPath) return;
   if (isTauri) {
-    const file = await tauriHistoryPath(docPath);
-    if (file) {
-      try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        await invoke("delete_file", { path: file });
-      } catch {
-        /* ignore */
+    const { invoke } = await import("@tauri-apps/api/core");
+    for (const useLegacy of [false, true]) {
+      const file = await tauriHistoryPath(docPath, useLegacy);
+      if (file) {
+        await invoke("delete_file", { path: file }).catch(() => false);
       }
     }
     return;
   }
   if (typeof localStorage !== "undefined") {
     try {
-      localStorage.removeItem(browserKey(docPath));
+      localStorage.removeItem(browserKey(docPath, false));
+      localStorage.removeItem(browserKey(docPath, true));
     } catch {
       /* ignore */
     }
+  }
+}
+
+export interface StorageStats {
+  data_dir: string;
+  portable: boolean;
+  ai_history_files: number;
+  ai_history_bytes: number;
+  annotation_files: number;
+  annotation_bytes: number;
+  draft_files: number;
+  draft_bytes: number;
+  total_bytes: number;
+}
+
+export interface PruneResult {
+  removed_orphans: number;
+  removed_overflow: number;
+  freed_bytes: number;
+}
+
+export async function getStorageStats(): Promise<StorageStats | null> {
+  if (!isTauri) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<StorageStats>("get_storage_stats");
+  } catch {
+    return null;
+  }
+}
+
+export async function pruneAiCache(
+  removeOrphans = true,
+  maxKeep = 200,
+): Promise<PruneResult | null> {
+  if (!isTauri) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<PruneResult>("prune_ai_cache", {
+      removeOrphans,
+      maxKeep,
+    });
+  } catch {
+    return null;
   }
 }
 
