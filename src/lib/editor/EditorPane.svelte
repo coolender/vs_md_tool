@@ -124,6 +124,11 @@
     editorComponent?.insertTextAtCursor?.(text);
   }
 
+  /** 应用 AI 生成的全文修改（保留编辑器撤销栈） */
+  export function applyContentEdit(newContent: string): boolean {
+    return editorComponent?.applyContentEdit?.(newContent) ?? false;
+  }
+
   /** 按 0-based 行号跳转到编辑区或阅读区 */
   export async function scrollToLine(line0: number) {
     if ($mode === "read") {

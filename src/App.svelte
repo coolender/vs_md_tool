@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, onDestroy, tick } from "svelte";
   import Toolbar from "./lib/components/Toolbar.svelte";
   import TabBar from "./lib/components/TabBar.svelte";
   import StatusBar from "./lib/components/StatusBar.svelte";
+  import UnsavedCloseDialog from "./lib/components/UnsavedCloseDialog.svelte";
   import EditorPane from "./lib/editor/EditorPane.svelte";
   import Sidebar from "./lib/sidebar/Sidebar.svelte";
   import { mode } from "./lib/stores/mode.ts";
@@ -15,19 +16,21 @@
     cycleTab,
     anyDirty,
     dirtyTabs,
+    saveDirtyTabs,
     activeId,
     tabs,
     switchTab,
     reopenLastClosedTab,
     restoreDrafts,
   } from "./lib/stores/doc.ts";
+  import { requestUnsavedConfirm } from "./lib/stores/closeConfirm.ts";
   import { theme } from "./lib/theme/theme.ts";
   import { ensureHighlighter } from "./lib/markdown/parser.ts";
   import { resetMermaidTheme } from "./lib/markdown/render.ts";
   import { openFile, saveFile, isTauri, isMobile } from "./lib/tauri/fs.ts";
   import { pushRecent } from "./lib/stores/recent.ts";
   import { loadSettings, updateSettings, settings } from "./lib/stores/settings.ts";
-  import { loadThemePrefs } from "./lib/stores/themePrefs.ts";
+  import { loadThemePrefs, stepFontSize, resetFontSize } from "./lib/stores/themePrefs.ts";
   import { loadBookmarks } from "./lib/stores/bookmarks.ts";
   import { startFileWatcher } from "./lib/stores/fileWatch.ts";
   import { listDrafts } from "./lib/stores/drafts.ts";
@@ -40,6 +43,12 @@
   import {
     aiConfig,
     aiPanelOpen,
+    aiFloatingWindows,
+    spawnAiFloatingWindow,
+    bringAiWindowToFront,
+    updateAiFloatingWindow,
+    closeAiFloatingWindow,
+    clampAllAiFloatingWindows,
     loadAiConfig,
     updateAiConfig,
     activeXRay,
@@ -74,6 +83,22 @@
   let draggingAiFloat = false;
   let resizingAiFloat = false;
   let aiLightboxItem: LightboxItem | null = null;
+  let fontZoomHud = "";
+  let fontZoomHudTimer: ReturnType<typeof setTimeout> | null = null;
+  let wheelAccum = 0;
+  let closeGuardBusy = false;
+  let detachKeydown: (() => void) | null = null;
+  let detachWheel: (() => void) | null = null;
+  let detachBeforeUnload: (() => void) | null = null;
+
+  function showFontZoomHud(size: number) {
+    fontZoomHud = `${size}px`;
+    if (fontZoomHudTimer) clearTimeout(fontZoomHudTimer);
+    fontZoomHudTimer = setTimeout(() => {
+      fontZoomHud = "";
+      fontZoomHudTimer = null;
+    }, 900);
+  }
 
   $: if (!resizingSidebar) {
     sidebarWidth = $settings.sidebarWidth ?? 260;
@@ -101,6 +126,7 @@
     void loadAiConfig().then(() => clampAiFloatRect());
     setupCloseGuard();
     setupShortcuts();
+    setupFontWheelZoom();
     setupMouseNav();
     setupSingleInstanceListener();
     setupMobileIntentListener();
@@ -109,6 +135,37 @@
     // 文件外部变动检测：移动端沙盒语义不同，暂不启用轮询
     if (!isMobile) startFileWatcher();
   });
+
+  onDestroy(() => {
+    if (fontZoomHudTimer) clearTimeout(fontZoomHudTimer);
+    detachKeydown?.();
+    detachWheel?.();
+    detachBeforeUnload?.();
+  });
+
+  function setupFontWheelZoom() {
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".lightbox-overlay") || document.querySelector(".lightbox-overlay")) {
+        return;
+      }
+      e.preventDefault();
+      if (Math.abs(e.deltaY) >= 40) {
+        wheelAccum = 0;
+        showFontZoomHud(stepFontSize(e.deltaY < 0 ? 1 : -1));
+      } else {
+        wheelAccum += -e.deltaY;
+        if (Math.abs(wheelAccum) >= 24) {
+          const dir = wheelAccum > 0 ? 1 : -1;
+          wheelAccum = 0;
+          showFontZoomHud(stepFontSize(dir));
+        }
+      }
+    };
+    window.addEventListener("wheel", onWheel, { passive: false });
+    detachWheel = () => window.removeEventListener("wheel", onWheel);
+  }
 
   async function initStartupFiles() {
     await restoreSavedSession();
@@ -128,65 +185,52 @@
     updateSettings({ sidebarVisible: !$settings.sidebarVisible });
   }
 
-  // 关闭前未保存提示（Tauri）：三选一——保存并关闭 / 不保存 / 取消
+  // 关闭前未保存提示：桌面端走 Tauri onCloseRequested（必须同步 preventDefault）；浏览器预览走 beforeunload
   async function setupCloseGuard() {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!isTauri && anyDirty()) {
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    detachBeforeUnload = () => window.removeEventListener("beforeunload", onBeforeUnload);
+
     if (!isTauri) return;
     try {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
       const win = getCurrentWindow();
-      win.onCloseRequested(async (e) => {
-        await saveSessionNow();
-        if (!anyDirty()) return;
+      await win.onCloseRequested(async (e) => {
+        // 关键：必须在任何 await 之前同步阻止默认关闭
         e.preventDefault();
-        const dirty = dirtyTabs();
-        const choice = await askCloseChoice(dirty.length);
-        if (choice === "cancel") return; // 留在编辑
-        if (choice === "save") {
-          const ok = await saveAllDirty(dirty);
-          if (!ok) return; // 保存失败则不关闭，让用户处理
+        if (closeGuardBusy) return;
+        closeGuardBusy = true;
+        try {
+          await saveSessionNow();
+          if (!anyDirty()) {
+            await win.destroy();
+            return;
+          }
+          const dirty = dirtyTabs();
+          const choice = await requestUnsavedConfirm({
+            title: tr("dialog.closeConfirm.title"),
+            subtitle: tr("dialog.closeConfirm.message", dirty.length),
+            tabs: dirty.map((t) => ({ id: t.id, name: t.name, path: t.path })),
+          });
+          if (choice === "cancel") return;
+          if (choice === "save") {
+            const ok = await saveDirtyTabs(dirty);
+            if (!ok) return;
+            await saveSessionNow();
+          }
+          await win.destroy();
+        } finally {
+          closeGuardBusy = false;
         }
-        // choice === "discard" 或保存成功 → 关闭
-        await win.destroy();
       });
     } catch {
       /* ignore */
     }
-  }
-
-  /** 关闭前三选一对话框：保存 / 不保存 / 取消。
-   *  浏览器原生只有 confirm（两按钮），用两次 confirm 串联实现三选项。 */
-  async function askCloseChoice(n: number): Promise<"save" | "discard" | "cancel"> {
-    // 第一问：保存并关闭？
-    const msg = tr("dialog.closeConfirm.message", n);
-    if (window.confirm(msg + "\n\n" + tr("dialog.closeConfirm.message.hint"))) return "save";
-    // 第二问：不保存直接关闭？（取消 = 继续编辑）
-    if (window.confirm(tr("dialog.closeConfirm.discardAsk"))) {
-      return "discard";
-    }
-    return "cancel";
-  }
-
-  /** 保存所有未保存标签。已命名文件写回原路径；未命名标签跳过（需用户手动另存）。
-   *  返回是否全部成功。 */
-  async function saveAllDirty(dirty: { id: string; path: string | null; content: string }[]): Promise<boolean> {
-    let allOk = true;
-    for (const t of dirty) {
-      if (!t.path) {
-        // 未命名标签无法自动保存到原路径，跳过（草稿已由 autosave 兜底）
-        continue;
-      }
-      try {
-        const saved = await saveFile(t.path, t.content);
-        if (saved) {
-          markSaved(saved);
-          pushRecent(saved);
-        }
-      } catch (e) {
-        allOk = false;
-        alert(tr("dialog.saveFailed") + String(e));
-      }
-    }
-    return allOk;
   }
 
   // 全局快捷键
@@ -195,7 +239,7 @@
   }
 
   function setupShortcuts() {
-    window.addEventListener("keydown", async (e) => {
+    const onKeydown = async (e: KeyboardEvent) => {
       if ($aiConfig.enabled) {
         const sc = $aiConfig.shortcuts ?? DEFAULT_AI_SHORTCUTS;
         if (matchesShortcut(e, sc.togglePanel)) {
@@ -242,6 +286,23 @@
 
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
+      if (!document.querySelector(".lightbox-overlay")) {
+        if (e.key === "=" || e.key === "+") {
+          e.preventDefault();
+          showFontZoomHud(stepFontSize(1));
+          return;
+        }
+        if (e.key === "-" || e.key === "_") {
+          e.preventDefault();
+          showFontZoomHud(stepFontSize(-1));
+          return;
+        }
+        if (e.key === "0") {
+          e.preventDefault();
+          showFontZoomHud(resetFontSize());
+          return;
+        }
+      }
       switch (e.key.toLowerCase()) {
         case "o":
           e.preventDefault();
@@ -318,7 +379,9 @@
           await closeTab(get(activeId));
           break;
       }
-    });
+    };
+    window.addEventListener("keydown", onKeydown);
+    detachKeydown = () => window.removeEventListener("keydown", onKeydown);
   }
 
   function setupMouseNav() {
@@ -688,6 +751,14 @@
     }
   }
 
+  function applyAiDocEdit(nextContent: string) {
+    const ok = editorPaneRef?.applyContentEdit?.(nextContent);
+    if (!ok) {
+      setContent(nextContent);
+      scheduleAutoSave(get(activeId));
+    }
+  }
+
   function insertAiIntoDoc(mdText: string, asPrependCallout = false) {
     const cur = $doc.content;
     if (asPrependCallout) {
@@ -697,19 +768,17 @@
         .map((l) => `> ${l}`)
         .join("\n");
       const block = `> [!NOTE] AI 导读总结\n${quoted}\n\n`;
-      setContent(block + cur);
+      applyAiDocEdit(block + cur);
     } else {
       const sep = cur.endsWith("\n") ? "\n" : "\n\n";
-      setContent(`${cur}${sep}${mdText.trim()}\n`);
+      applyAiDocEdit(`${cur}${sep}${mdText.trim()}\n`);
     }
-    scheduleAutoSave(get(activeId));
   }
 
   function solidifyXRayFromPanel() {
     const updated = solidifyXRayToMarkdown($doc.content, $activeXRay);
     if (updated !== $doc.content) {
-      setContent(updated);
-      scheduleAutoSave(get(activeId));
+      applyAiDocEdit(updated);
     }
     activeXRay.set([]);
   }
@@ -892,9 +961,113 @@
     window.addEventListener("pointerup", finish);
     window.addEventListener("pointercancel", finish);
   }
+  function handleWindowResize() {
+    clampAiFloatRect();
+    clampAllAiFloatingWindows();
+  }
+
+  function toggleExtraWinMax(windowId: string) {
+    if (typeof window === "undefined") return;
+    const win = get(aiFloatingWindows).find((w) => w.windowId === windowId);
+    if (!win) return;
+    if (win.maximized && win.preMaxRect) {
+      updateAiFloatingWindow(windowId, {
+        ...win.preMaxRect,
+        maximized: false,
+        preMaxRect: null,
+      });
+    } else {
+      updateAiFloatingWindow(windowId, {
+        preMaxRect: { x: win.x, y: win.y, width: win.width, height: win.height },
+        x: 20,
+        y: 48,
+        width: Math.max(420, window.innerWidth - 40),
+        height: Math.max(360, window.innerHeight - 76),
+        maximized: true,
+      });
+    }
+    clampAllAiFloatingWindows();
+  }
+
+  function startExtraWinDrag(windowId: string, e: PointerEvent) {
+    if (e.button !== 0) return;
+    const el = e.target as HTMLElement | null;
+    if (el?.closest("button, select, input")) return;
+    const win = get(aiFloatingWindows).find((w) => w.windowId === windowId);
+    if (!win) return;
+    e.preventDefault();
+    bringAiWindowToFront(windowId);
+    document.body.style.userSelect = "none";
+    const offX = e.clientX - win.x;
+    const offY = e.clientY - win.y;
+    const wWidth = win.width;
+    const onMove = (ev: PointerEvent) => {
+      updateAiFloatingWindow(windowId, {
+        maximized: false,
+        preMaxRect: null,
+        x: Math.max(8, Math.min(window.innerWidth - Math.min(wWidth, 200), ev.clientX - offX)),
+        y: Math.max(8, Math.min(window.innerHeight - 80, ev.clientY - offY)),
+      });
+    };
+    const finish = () => {
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  }
+
+  function startExtraWinResize(
+    windowId: string,
+    edge: "w" | "e" | "s" | "se",
+    e: PointerEvent,
+  ) {
+    if (e.button !== 0) return;
+    const win = get(aiFloatingWindows).find((w) => w.windowId === windowId);
+    if (!win) return;
+    e.preventDefault();
+    e.stopPropagation();
+    bringAiWindowToFront(windowId);
+    document.body.style.userSelect = "none";
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const ix = win.x;
+    const iy = win.y;
+    const iw = win.width;
+    const ih = win.height;
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - sx;
+      const dy = ev.clientY - sy;
+      const patch: Partial<typeof win> = { maximized: false, preMaxRect: null };
+      if (edge === "w") {
+        const right = ix + iw;
+        const nextW = Math.max(340, Math.min(right - 8, Math.round(iw - dx)));
+        patch.width = nextW;
+        patch.x = right - nextW;
+      } else if (edge === "e" || edge === "se") {
+        patch.width = Math.max(340, Math.min(window.innerWidth - ix - 8, Math.round(iw + dx)));
+      }
+      if (edge === "s" || edge === "se") {
+        patch.height = Math.max(320, Math.min(window.innerHeight - iy - 8, Math.round(ih + dy)));
+      }
+      updateAiFloatingWindow(windowId, patch);
+    };
+    const finish = () => {
+      document.body.style.userSelect = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  }
 </script>
 
-<svelte:window on:resize={clampAiFloatRect} />
+<svelte:window on:resize={handleWindowResize} />
 
 <div class="app" data-mode={$mode}>
   <Toolbar
@@ -953,6 +1126,8 @@
       <div class="ai-drawer-wrap" style="width: {aiPanelWidth}px">
         {#await import("./lib/ai/AiPanel.svelte") then { default: AiPanel }}
           <AiPanel
+            instanceId="primary-docked"
+            isPrimary={true}
             isFloating={false}
             onToggleFloat={toggleAiPanelMode}
             isWide={aiPanelWidth >= 560}
@@ -961,7 +1136,9 @@
             onJumpLine={(ln) => void editorPaneRef?.scrollToLine?.(ln)}
             onOpenLocalLink={(href) => void openLocalHrefFromAi(href)}
             onInsertIntoDoc={insertAiIntoDoc}
+            onApplyDocEdit={applyAiDocEdit}
             onSolidifyXRay={solidifyXRayFromPanel}
+            onSpawnNewWindow={(tid, title) => spawnAiFloatingWindow({ threadId: tid ?? null, title })}
             onOpenLightbox={(svgHtml) => (aiLightboxItem = { kind: "svg", svgHtml })}
           />
         {/await}
@@ -1018,6 +1195,8 @@
       <div class="ai-float-body">
         {#await import("./lib/ai/AiPanel.svelte") then { default: AiPanel }}
           <AiPanel
+            instanceId="primary-float"
+            isPrimary={true}
             isFloating={true}
             onToggleFloat={toggleAiPanelMode}
             isWide={aiFloatMaximized || aiFloatW >= 560}
@@ -1026,7 +1205,9 @@
             onJumpLine={(ln) => void editorPaneRef?.scrollToLine?.(ln)}
             onOpenLocalLink={(href) => void openLocalHrefFromAi(href)}
             onInsertIntoDoc={insertAiIntoDoc}
+            onApplyDocEdit={applyAiDocEdit}
             onSolidifyXRay={solidifyXRayFromPanel}
+            onSpawnNewWindow={(tid, title) => spawnAiFloatingWindow({ threadId: tid ?? null, title })}
             onOpenLightbox={(svgHtml) => (aiLightboxItem = { kind: "svg", svgHtml })}
           />
         {/await}
@@ -1041,6 +1222,80 @@
       <div class="af-handle af-se" on:pointerdown={(e) => startAiFloatResize("se", e)} title="拖动右下角缩放"></div>
     </div>
   {/if}
+
+  {#if $aiConfig.enabled}
+    {#each $aiFloatingWindows as win (win.windowId)}
+      <!-- svelte-ignore a11y-no-static-element-interactions -->
+      <div
+        class="ai-float-dialog extra-win"
+        class:maximized={win.maximized}
+        role="dialog"
+        aria-label={win.title}
+        tabindex="-1"
+        style="left: {win.x}px; top: {win.y}px; width: {win.width}px; height: {win.height}px; z-index: {206 + win.zIndex};"
+        on:pointerdown={() => bringAiWindowToFront(win.windowId)}
+      >
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <div
+          class="ai-float-bar"
+          on:pointerdown={(e) => startExtraWinDrag(win.windowId, e)}
+          on:dblclick={() => toggleExtraWinMax(win.windowId)}
+          title="按住拖动独立对话窗，双击放大/还原"
+        >
+          <span class="afb-title">⠿ 🪟 {win.title}</span>
+          <div class="afb-actions">
+            <button
+              type="button"
+              class="afb-btn"
+              on:click={() => toggleExtraWinMax(win.windowId)}
+              title={win.maximized ? "还原窗口大小" : "放大窗口"}
+            >{win.maximized ? "⤡" : "⤢"}</button>
+            <button
+              type="button"
+              class="afb-btn"
+              on:click={() => closeAiFloatingWindow(win.windowId)}
+              title="关闭此独立 AI 对话窗"
+            >×</button>
+          </div>
+        </div>
+        <div class="ai-float-body">
+          {#await import("./lib/ai/AiPanel.svelte") then { default: AiPanel }}
+            <AiPanel
+              instanceId={win.windowId}
+              initialThreadId={win.threadId}
+              isPrimary={false}
+              isFloating={true}
+              isWide={win.maximized || win.width >= 560}
+              onToggleWide={() => toggleExtraWinMax(win.windowId)}
+              onClose={() => closeAiFloatingWindow(win.windowId)}
+              onJumpHeading={jumpToHeading}
+              onJumpLine={(ln) => void editorPaneRef?.scrollToLine?.(ln)}
+              onOpenLocalLink={(href) => void openLocalHrefFromAi(href)}
+              onInsertIntoDoc={insertAiIntoDoc}
+              onApplyDocEdit={applyAiDocEdit}
+              onSolidifyXRay={solidifyXRayFromPanel}
+              onSpawnNewWindow={(tid, title) => spawnAiFloatingWindow({ threadId: tid ?? null, title })}
+              onOpenLightbox={(svgHtml) => (aiLightboxItem = { kind: "svg", svgHtml })}
+            />
+          {/await}
+        </div>
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <div class="af-handle af-w" on:pointerdown={(e) => startExtraWinResize(win.windowId, "w", e)} title="拖动调整左边界"></div>
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <div class="af-handle af-e" on:pointerdown={(e) => startExtraWinResize(win.windowId, "e", e)} title="拖动调整右边界"></div>
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <div class="af-handle af-s" on:pointerdown={(e) => startExtraWinResize(win.windowId, "s", e)} title="拖动调整底边高度"></div>
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <div class="af-handle af-se" on:pointerdown={(e) => startExtraWinResize(win.windowId, "se", e)} title="拖动右下角缩放"></div>
+      </div>
+    {/each}
+  {/if}
+
+  {#if fontZoomHud}
+    <div class="font-zoom-hud" aria-live="polite">{fontZoomHud}</div>
+  {/if}
+
+  <UnsavedCloseDialog />
 
   <Lightbox item={aiLightboxItem} onClose={() => (aiLightboxItem = null)} />
 
@@ -1298,5 +1553,21 @@
   .af-se:hover {
     opacity: 1;
     background: linear-gradient(135deg, transparent 50%, var(--accent) 50%);
+  }
+  .font-zoom-hud {
+    position: fixed;
+    right: 20px;
+    bottom: 42px;
+    z-index: 350;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--bg-elevated, var(--bg)) 92%, transparent);
+    border: 1px solid var(--border);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+    font-size: 12.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg);
+    pointer-events: none;
   }
 </style>

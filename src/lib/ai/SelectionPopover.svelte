@@ -140,7 +140,7 @@
   });
 
   function runPreviewAction(
-    action: "explain" | "translate" | "diagram" | "docVsCode" | "handoff" | "ask",
+    action: "explain" | "translate" | "diagram" | "docVsCode" | "handoff" | "ask" | "editDoc" | "svgChart",
     customPrompt?: string,
   ) {
     const q = selection;
@@ -232,6 +232,7 @@
       <button type="button" class="pop-btn" on:click={() => runRewrite("请适当补充细节、示例或说明来扩写以下内容：", "📝 扩写")}>📝 扩写</button>
       <button type="button" class="pop-btn" on:click={() => runRewrite("请将以下内容整理为结构清晰的 Markdown 表格：", "📋 表格")}>📋 表格</button>
       <button type="button" class="pop-btn" on:click={() => runRewrite("请将以下描述转化为合法的 Mermaid 流程图（输出 ```mermaid 代码块）：", "📊 图解")}>📊 流程图</button>
+      <button type="button" class="pop-btn" on:click={() => runPreviewAction("svgChart")} title="转化为自适应亮暗主题的纯矢量 <svg> 图表/信息卡">🖼 SVG图</button>
       <button type="button" class="pop-btn" on:click={() => runRewrite("请将以下数学或逻辑描述转化为标准 KaTeX 公式（行内 $...$ 或块级 $$...$$）：", "∑ 公式")}>∑ 公式</button>
       <button type="button" class="pop-btn" on:click={() => runPreviewAction("docVsCode")}>🔍 核验</button>
       {#if isTauri}
@@ -244,7 +245,9 @@
     {:else}
       <button type="button" class="pop-btn" on:click={() => runPreviewAction("explain")}>💡 解释</button>
       <button type="button" class="pop-btn" on:click={() => runPreviewAction("translate")}>🌐 翻译</button>
+      <button type="button" class="pop-btn" on:click={() => runPreviewAction("editDoc")} title="交给 AI 助手生成可直接应用的文档修改">✏️ AI 改写</button>
       <button type="button" class="pop-btn" on:click={() => runPreviewAction("diagram")}>📊 图解</button>
+      <button type="button" class="pop-btn" on:click={() => runPreviewAction("svgChart")} title="将选中文字或表格转化为纯矢量 <svg> 图表/信息卡">🖼 SVG图</button>
       <button type="button" class="pop-btn" on:click={() => runPreviewAction("docVsCode")}>🔍 源码核验</button>
       {#if isTauri}
         <button type="button" class="pop-btn" on:click={() => runPreviewAction("handoff")} title="带上下文启动 Claude Code / Codex / Cursor / VS Code 深度分析">🚀 深挖</button>

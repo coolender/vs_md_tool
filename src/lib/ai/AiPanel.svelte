@@ -5,6 +5,7 @@
     aiConfig,
     aiPanelOpen,
     updateAiConfig,
+    togglePinnedSkill,
     getActiveProfile,
     activeXRay,
     pendingAiAction,
@@ -28,13 +29,35 @@
   } from "./tools.ts";
   import { openCodePeek, parseCodeReference } from "./codePeek.ts";
   import {
+    aiSessionTick,
     loadDocAiSession,
-    saveDocAiSession,
+    upsertDocAiThread,
+    createDocAiThread,
+    deleteDocAiThread,
+    clearDocAiThread,
+    setActiveDocAiThread,
     clearDocAiSession,
+    createEmptyThread,
+    deriveThreadTitle,
     formatSingleAiReplyAsNote,
     formatChatHistoryToMarkdown,
     formatQuizToMarkdown,
   } from "./history.ts";
+  import {
+    buildDocEditPrompt,
+    parseDocEditPlan,
+    applyDocEditHunks,
+  } from "./docEdit.ts";
+  import {
+    AI_SCENE_OPTIONS,
+    getVisibleSkillsForScene,
+    resolveAiScene,
+    type AiSkillDef,
+  } from "./scenes.ts";
+  import AiEditPlanCard from "./AiEditPlanCard.svelte";
+  import AiQuizPane from "./AiQuizPane.svelte";
+  import AiNotesPane from "./AiNotesPane.svelte";
+  import AiSkillToolbox from "./AiSkillToolbox.svelte";
   import {
     streamAiChat,
     completeAiChat,
@@ -44,6 +67,7 @@
   } from "./client.ts";
   import {
     buildCopilotSystemPrompt,
+    buildCompactHistoryPrompt,
     buildLensPrompt,
     buildMindmapPrompt,
     buildTextToDiagramPrompt,
@@ -68,13 +92,16 @@
   } from "./annotations.ts";
   import { renderTo } from "../markdown/render.ts";
   import { doc, tabs, activeId, openNew, setContent } from "../stores/doc.ts";
+  import { mode } from "../stores/mode.ts";
   import { outline, activeHeadingId } from "../stores/outline.ts";
   import { settings } from "../stores/settings.ts";
   import { isTauri, openDirectory, readTextFile, saveAsFile } from "../tauri/fs.ts";
-  import { basename, slugify } from "../utils.ts";
+  import { basename } from "../utils.ts";
   import type {
     AiActionDispatch,
+    AiChatThread,
     AiResponseMeta,
+    AiSceneId,
     AiScopeMode,
     ChatMessage,
     ComposerDockMode,
@@ -90,8 +117,14 @@
   export let onJumpLine: (line0: number) => void = () => {};
   export let onOpenLocalLink: (href: string) => void = () => {};
   export let onInsertIntoDoc: (mdText: string, asPrependCallout?: boolean) => void = () => {};
+  export let onApplyDocEdit: (nextContent: string) => void = () => {};
   export let onSolidifyXRay: () => void = () => {};
   export let onOpenLightbox: (svgHtml: string) => void = () => {};
+  export let onSpawnNewWindow: (threadId?: string | null, title?: string) => void = () => {};
+  export let onClose: (() => void) | null = null;
+  export let instanceId = "main";
+  export let initialThreadId: string | null = null;
+  export let isPrimary = true;
   export let isWide = false;
   export let onToggleWide: () => void = () => {};
   export let isFloating = false;
@@ -139,6 +172,9 @@
   // 关联源码仓库与外部编程工具状态
   let recentDirsOpen = false;
   let codingToolsOpen = false;
+  let toolboxOpen = false;
+  let lensMenuOpen = false;
+  let repoBarExpanded = false;
   let codingTools: ExternalToolInfo[] = [];
   let codingToolsLoading = false;
   let handoffSelection = "";
@@ -177,15 +213,73 @@
     })
     .slice(0, 80);
 
+  let threads: AiChatThread[] = [];
+  let currentThreadId = "";
   let messages: ChatMessage[] = [];
+  let compactedSummary: string | undefined = undefined;
   let inputText = "";
+  let inputEl: HTMLTextAreaElement;
   let streaming = false;
+  let compactBusy = false;
+  let editMode = false;
+  let editSelection = "";
+  let editHunkSelections: Record<string, Record<string, boolean>> = {};
+  let svgInsertTargetMap: Record<string, string> = {};
+  let clearMenuOpen = false;
   let activeCancel: (() => Promise<void>) | null = null;
   let msgListEl: HTMLElement;
   let lastTabId = $activeId;
   let lastDocPath: string | null = $doc.path;
   let lastSessionKey = "";
+  let lastObservedTick = $aiSessionTick;
   let sessionLoadSeq = 0;
+
+  $: configuredScene = ($aiConfig.activeScene ?? "auto") as AiSceneId;
+  $: effectiveScene = resolveAiScene(configuredScene, $mode, linkedRepos.length > 0);
+  $: visibleSceneSkills = getVisibleSkillsForScene(
+    effectiveScene,
+    $aiConfig.pinnedSkills,
+    isTauri,
+  );
+  $: showRepoBar =
+    isTauri && (effectiveScene === "dev" || linkedEntries.length > 0 || repoBarExpanded);
+
+  interface SlashCmdItem {
+    cmd: string;
+    usage: string;
+    desc: string;
+  }
+
+  const SLASH_COMMANDS: SlashCmdItem[] = [
+    { cmd: "/edit", usage: "/edit <修改指令>", desc: "生成可预览 Diff 并直接修改文档" },
+    { cmd: "/audit", usage: "/audit [重点方向]", desc: "全文审校体检，逐条一键修复" },
+    { cmd: "/svg", usage: "/svg [图表说明]", desc: "文字/表格转纯矢量 SVG 图表" },
+    { cmd: "/agent", usage: "/agent <技术问题>", desc: "只读多步深潜检索关联代码库" },
+    { cmd: "/git", usage: "/git [同步说明]", desc: "只读分析 Git 变更并同步更新文档" },
+    { cmd: "/verify", usage: "/verify", desc: "核验文档与关联源码一致性" },
+    { cmd: "/wikilink", usage: "/wikilink", desc: "自动扫描同目录笔记生成双链补丁" },
+    { cmd: "/summary", usage: "/summary", desc: "生成导读总结" },
+    { cmd: "/mindmap", usage: "/mindmap", desc: "生成可点击跳转的全景脑图" },
+    { cmd: "/xray", usage: "/xray", desc: "三色 X 光重点透视" },
+    { cmd: "/guide", usage: "/guide", desc: "生成目录导览与断链巡检" },
+    { cmd: "/quiz", usage: "/quiz", desc: "生成费曼自测题" },
+    { cmd: "/lens", usage: "/lens <architect|newbie|editor>", desc: "多视角审阅文档" },
+    { cmd: "/compact", usage: "/compact [关注点]", desc: "压缩当前对话历史为摘要" },
+    { cmd: "/clear", usage: "/clear", desc: "清空当前对话历史" },
+    { cmd: "/new", usage: "/new [标题]", desc: "新建对话标签" },
+    { cmd: "/newwin", usage: "/newwin [标题]", desc: "新开独立悬浮 AI 对话窗" },
+    { cmd: "/help", usage: "/help", desc: "查看所有斜杠指令说明" },
+  ];
+
+  $: slashQuery = (() => {
+    if (!inputText.startsWith("/") || inputText.includes("\n")) return null;
+    if (inputText.includes(" ")) return null;
+    return inputText.toLowerCase();
+  })();
+  $: filteredSlashCmds =
+    slashQuery === null
+      ? []
+      : SLASH_COMMANDS.filter((c) => c.cmd.startsWith(slashQuery)).slice(0, 10);
 
   // 费曼闯关自测状态
   let quizItems: QuizQuestion[] = [];
@@ -246,24 +340,65 @@
     }
   }
 
+  function currentThreadObj(): AiChatThread {
+    const found = threads.find((t) => t.id === currentThreadId);
+    if (found) {
+      return {
+        ...found,
+        messages,
+        compactedSummary,
+        updatedAt: Date.now(),
+      };
+    }
+    const created = createEmptyThread("默认对话");
+    return {
+      ...created,
+      id: currentThreadId || created.id,
+      messages,
+      compactedSummary,
+    };
+  }
+
   function persistSession(
     tabId: string = $activeId,
     docPath: string | null = $doc.path,
   ) {
-    void saveDocAiSession(
+    if (!currentThreadId) return;
+    const th = currentThreadObj();
+    threads = threads.some((t) => t.id === th.id)
+      ? threads.map((t) =>
+          t.id === th.id
+            ? {
+                ...th,
+                title:
+                  t.title === "新对话" || t.title === "默认对话"
+                    ? deriveThreadTitle(th.messages, t.title)
+                    : t.title,
+              }
+            : t,
+        )
+      : [...threads, th];
+    void upsertDocAiThread(
       tabId,
       docPath,
+      th,
       {
-        messages,
         quizItems,
         quizAnswers,
         xrayItems: get(activeXRay),
+        setActive: isPrimary,
       },
       $aiConfig.persistHistory ?? true,
-    );
+    ).then((saved) => {
+      if (saved.threads) threads = saved.threads;
+    });
   }
 
-  async function restoreSession(tabId: string, docPath: string | null) {
+  async function restoreSession(
+    tabId: string,
+    docPath: string | null,
+    preferThreadId: string | null = null,
+  ) {
     const mySeq = ++sessionLoadSeq;
     const loaded = await loadDocAiSession(
       tabId,
@@ -271,12 +406,60 @@
       $aiConfig.persistHistory ?? true,
     );
     if (mySeq !== sessionLoadSeq) return;
-    messages = loaded.messages;
+    const loadedThreads =
+      loaded.threads && loaded.threads.length > 0
+        ? loaded.threads
+        : [createEmptyThread("默认对话")];
+    threads = loadedThreads;
+    const picked =
+      (preferThreadId && loadedThreads.find((t) => t.id === preferThreadId)) ||
+      (loaded.activeThreadId &&
+        loadedThreads.find((t) => t.id === loaded.activeThreadId)) ||
+      loadedThreads[0];
+    currentThreadId = picked.id;
+    messages = picked.messages;
+    compactedSummary = picked.compactedSummary;
     quizItems = loaded.quizItems;
     quizAnswers = loaded.quizAnswers;
-    activeXRay.set(loaded.xrayItems);
+    if (isPrimary) {
+      activeXRay.set(loaded.xrayItems);
+    }
     await tick();
     scrollBottom();
+  }
+
+  async function syncThreadsFromStore() {
+    if (!lastSessionKey) return;
+    const loaded = await loadDocAiSession(
+      $activeId,
+      $doc.path,
+      $aiConfig.persistHistory ?? true,
+    );
+    const loadedThreads =
+      loaded.threads && loaded.threads.length > 0 ? loaded.threads : [];
+    if (loadedThreads.length === 0) return;
+    threads = loadedThreads;
+    if (!streaming && !compactBusy) {
+      const hit = loadedThreads.find((t) => t.id === currentThreadId);
+      if (hit) {
+        messages = hit.messages;
+        compactedSummary = hit.compactedSummary;
+      } else {
+        const fallback =
+          loadedThreads.find((t) => t.id === loaded.activeThreadId) ??
+          loadedThreads[0];
+        currentThreadId = fallback.id;
+        messages = fallback.messages;
+        compactedSummary = fallback.compactedSummary;
+      }
+      quizItems = loaded.quizItems;
+      quizAnswers = loaded.quizAnswers;
+    }
+  }
+
+  $: if ($aiSessionTick !== lastObservedTick) {
+    lastObservedTick = $aiSessionTick;
+    void syncThreadsFromStore();
   }
 
   $: {
@@ -288,12 +471,12 @@
       lastTabId = $activeId;
       lastDocPath = $doc.path;
       lastSessionKey = curKey;
-      void restoreSession($activeId, $doc.path);
+      void restoreSession($activeId, $doc.path, initialThreadId);
     }
   }
 
-  // 接收外部动作（划词浮窗 / 快捷键）
-  $: if ($pendingAiAction) {
+  // 接收外部动作（划词浮窗 / 快捷键）：仅主面板消费，避免多窗口重复触发
+  $: if (isPrimary && $pendingAiAction) {
     const act = $pendingAiAction;
     pendingAiAction.set(null);
     void handleDispatchedAction(act);
@@ -314,7 +497,8 @@
         floatY = Math.max(8, Math.min(window.innerHeight - 100, $aiConfig.composerFloatPos.y));
       }
     }
-    void restoreSession($activeId, $doc.path);
+    void restoreSession($activeId, $doc.path, initialThreadId);
+    void instanceId;
   });
 
   onDestroy(() => {
@@ -423,6 +607,13 @@
         }
         const svg = mermaidBox.querySelector("svg");
         if (svg) onOpenLightbox(svg.outerHTML);
+        return;
+      }
+
+      // 点击内联 <svg> 矢量图表 → 灯箱放大预览
+      const inlineSvg = target.closest(".vsm-svg-figure svg, svg");
+      if (inlineSvg && !inlineSvg.closest(".katex") && !inlineSvg.closest(".mermaid")) {
+        onOpenLightbox(inlineSvg.outerHTML);
       }
     };
 
@@ -620,12 +811,28 @@
         { role: "system", content: buildCopilotSystemPrompt($settings.locale) },
       ];
 
-      // 附带最近 4 轮历史（去掉流式空消息）
-      const recentHist = messages
+      // 优先携带压缩摘要（若有），再附带后续最近 10 条历史消息
+      const historyBefore = messages
         .slice(0, -2)
-        .filter((m) => !m.error && m.content.trim())
-        .slice(-6);
-      for (const h of recentHist) {
+        .filter((m) => !m.error && m.content.trim());
+      const latestCompactedIdx = historyBefore
+        .map((m, idx) => (m.isCompacted ? idx : -1))
+        .reduce((acc, v) => Math.max(acc, v), -1);
+      const summaryText =
+        latestCompactedIdx >= 0
+          ? historyBefore[latestCompactedIdx].content
+          : compactedSummary?.trim() || "";
+      if (summaryText) {
+        wireMessages.push({
+          role: "system",
+          content: `[此前对话压缩摘要，请结合继续回答]\n${summaryText}`,
+        });
+      }
+      const tailSource =
+        latestCompactedIdx >= 0
+          ? historyBefore.slice(latestCompactedIdx + 1)
+          : historyBefore;
+      for (const h of tailSource.slice(-10)) {
         wireMessages.push({ role: h.role, content: h.content });
       }
 
@@ -701,9 +908,737 @@
     }
   }
 
+  async function runEditPlanStream(
+    userDisplay: string,
+    prompt: string,
+    emptyFallback = "已生成以下文档修改补丁，请核对 Diff 并点击应用：",
+  ) {
+    if (streaming) return;
+    panelTab = "chat";
+
+    const userMsg: ChatMessage = {
+      id: `m-${Date.now()}-eu`,
+      role: "user",
+      content: userDisplay,
+      createdAt: Date.now(),
+    };
+    const botMsgId = `m-${Date.now()}-ea`;
+    const botMsg: ChatMessage = {
+      id: botMsgId,
+      role: "assistant",
+      content: "",
+      streaming: true,
+      createdAt: Date.now(),
+    };
+
+    messages = [...messages, userMsg, botMsg];
+    await tick();
+    scrollBottom();
+
+    streaming = true;
+    const t0 = performance.now();
+    let streamMeta: AiResponseMeta = {};
+    try {
+      const { promise, cancel } = streamAiChat({
+        profile: activeProfile,
+        proxyUrl: $aiConfig.proxyUrl,
+        messages: [
+          { role: "system", content: buildCopilotSystemPrompt($settings.locale) },
+          { role: "user", content: prompt },
+        ],
+        temperature: 0.2,
+        onMeta(meta) {
+          streamMeta = { ...streamMeta, ...meta };
+        },
+        onDelta(_d, full) {
+          messages = messages.map((m) =>
+            m.id === botMsgId ? { ...m, content: full } : m,
+          );
+          scrollBottom();
+        },
+      });
+      activeCancel = cancel;
+
+      const finalText = await promise;
+      const elapsedMs = Math.round(performance.now() - t0);
+      const { displayMarkdown, plan } = parseDocEditPlan(finalText);
+      const finalMeta: AiResponseMeta = {
+        ...streamMeta,
+        model: streamMeta.model || activeProfile.model.trim() || liveTarget?.model || "",
+        elapsedMs,
+      };
+
+      if (plan) {
+        const initSel: Record<string, boolean> = {};
+        for (const h of plan.hunks) initSel[h.id] = true;
+        editHunkSelections = { ...editHunkSelections, [botMsgId]: initSel };
+      }
+
+      messages = messages.map((m) =>
+        m.id === botMsgId
+          ? {
+              ...m,
+              content: displayMarkdown || (plan ? emptyFallback : finalText),
+              streaming: false,
+              editPlan: plan ?? undefined,
+              meta: finalMeta,
+            }
+          : m,
+      );
+      persistSession();
+    } catch (e) {
+      messages = messages.map((m) =>
+        m.id === botMsgId
+          ? {
+              ...m,
+              streaming: false,
+              error: String(e instanceof Error ? e.message : e),
+            }
+          : m,
+      );
+      persistSession();
+    } finally {
+      streaming = false;
+      activeCancel = null;
+      await tick();
+      scrollBottom();
+    }
+  }
+
+  async function sendDocEdit(
+    instruction: string,
+    selection?: string,
+    baseAdvice?: string,
+  ) {
+    const cleanInst = instruction.trim();
+    if (!cleanInst || streaming) return;
+    const userDisplay = selection?.trim()
+      ? `✏️ 修改文档：${cleanInst}\n> ${selection.trim().slice(0, 140)}${selection.trim().length > 140 ? "…" : ""}`
+      : `✏️ 修改文档：${cleanInst}`;
+    const extraParts: string[] = [];
+    if (baseAdvice?.trim()) {
+      extraParts.push(`[此前 AI 建议内容，请据此落实到文档修改中]\n${baseAdvice.trim()}`);
+    }
+    if (extraFilePaths.length > 0) {
+      const snippet = await buildAttachedCodeSnippets(extraFilePaths);
+      if (snippet) extraParts.push(snippet);
+    }
+    const prompt = buildDocEditPrompt(
+      $doc.content,
+      $doc.path,
+      cleanInst,
+      selection,
+      extraParts.join("\n\n"),
+    );
+    await runEditPlanStream(userDisplay, prompt);
+  }
+
+  async function runDocAuditSkill(focus?: string) {
+    if (streaming) return;
+    const { buildDocAuditPrompt } = await import("./skills/docAudit.ts");
+    const userDisplay = focus?.trim()
+      ? `🧹 全文 AI 体检（重点：${focus.trim()}）`
+      : "🧹 全文 AI 审校体检";
+    const prompt = buildDocAuditPrompt($doc.content, $doc.path, focus, $settings.locale);
+    await runEditPlanStream(
+      userDisplay,
+      prompt,
+      "已完成全文体检，请勾选需要一键修复的条目：",
+    );
+  }
+
+  async function runGitSyncSkill(instruction?: string) {
+    if (streaming) return;
+    const targetDir = selectedToolWorkDir || linkedRepos[0] || docDir($doc.path) || "";
+    if (!targetDir || !isTauri) {
+      showToolToast("⚠ Git 同步需要桌面端并打开本地文档或关联 Git 仓库");
+      return;
+    }
+    const { fetchGitDiffSummary, buildGitSyncPrompt } = await import("./skills/gitSync.ts");
+    try {
+      const git = await fetchGitDiffSummary(targetDir);
+      const userDisplay = instruction?.trim()
+        ? `🔄 Git 变更同步文档：${instruction.trim()}`
+        : `🔄 Git 变更同步文档（${git.branch} · ${git.working_clean ? "最近提交" : "工作区变更"}）`;
+      const prompt = buildGitSyncPrompt($doc.content, $doc.path, git, instruction);
+      await runEditPlanStream(
+        userDisplay,
+        prompt,
+        "已基于 Git 变更生成文档同步补丁，请核对后应用：",
+      );
+    } catch (e) {
+      showToolToast(`⚠ 读取 Git 变更失败：${String(e instanceof Error ? e.message : e)}`);
+    }
+  }
+
+  async function runWikiLinkerSkill() {
+    if (streaming) return;
+    if (!$doc.path || !isTauri) {
+      showToolToast("⚠ 自动双链织网需要桌面端并打开已保存的本地文档");
+      return;
+    }
+    const { gatherSiblingNoteTitles, buildWikiLinkerPrompt } = await import("./skills/wikiLinker.ts");
+    const candidates = await gatherSiblingNoteTitles($doc.path);
+    if (candidates.length === 0) {
+      showToolToast("当前目录没有其它可链接的 Markdown 笔记");
+      return;
+    }
+    const prompt = buildWikiLinkerPrompt($doc.content, $doc.path, candidates);
+    await runEditPlanStream(
+      `🕸️ 智能双链织网（扫描 ${candidates.length} 篇同目录笔记）`,
+      prompt,
+      "已识别出以下可建立的双向链接，请勾选应用：",
+    );
+  }
+
+  async function runSvgChartSkill(instruction?: string, selection?: string) {
+    if (streaming) return;
+    panelTab = "chat";
+    const { buildSvgChartPrompt, unwrapSvgCodeFence } = await import("./skills/svgChart.ts");
+    const prompt = buildSvgChartPrompt({
+      docContent: $doc.content,
+      selection,
+      instruction,
+      locale: $settings.locale,
+    });
+    const userDisplay = selection?.trim()
+      ? `📊 生成 SVG 矢量图表${instruction?.trim() ? `：${instruction.trim()}` : ""}\n> ${selection.trim().slice(0, 120)}${selection.trim().length > 120 ? "…" : ""}`
+      : `📊 生成 SVG 矢量图表${instruction?.trim() ? `：${instruction.trim()}` : ""}`;
+
+    const userMsg: ChatMessage = {
+      id: `m-${Date.now()}-su`,
+      role: "user",
+      content: userDisplay,
+      createdAt: Date.now(),
+    };
+    const botMsgId = `m-${Date.now()}-sa`;
+    if (selection?.trim()) {
+      svgInsertTargetMap = { ...svgInsertTargetMap, [botMsgId]: selection.trim() };
+    }
+    const botMsg: ChatMessage = {
+      id: botMsgId,
+      role: "assistant",
+      content: "",
+      streaming: true,
+      createdAt: Date.now(),
+    };
+    messages = [...messages, userMsg, botMsg];
+    await tick();
+    scrollBottom();
+
+    streaming = true;
+    const t0 = performance.now();
+    let streamMeta: AiResponseMeta = {};
+    try {
+      const { promise, cancel } = streamAiChat({
+        profile: activeProfile,
+        proxyUrl: $aiConfig.proxyUrl,
+        messages: [
+          { role: "system", content: buildCopilotSystemPrompt($settings.locale) },
+          { role: "user", content: prompt },
+        ],
+        temperature: 0.3,
+        onMeta(meta) {
+          streamMeta = { ...streamMeta, ...meta };
+        },
+        onDelta(_d, full) {
+          messages = messages.map((m) =>
+            m.id === botMsgId ? { ...m, content: unwrapSvgCodeFence(full) } : m,
+          );
+          scrollBottom();
+        },
+      });
+      activeCancel = cancel;
+      const finalText = unwrapSvgCodeFence(await promise);
+      const elapsedMs = Math.round(performance.now() - t0);
+      messages = messages.map((m) =>
+        m.id === botMsgId
+          ? {
+              ...m,
+              content: finalText,
+              streaming: false,
+              meta: {
+                ...streamMeta,
+                model: streamMeta.model || activeProfile.model.trim() || liveTarget?.model || "",
+                elapsedMs,
+              },
+            }
+          : m,
+      );
+      persistSession();
+    } catch (e) {
+      messages = messages.map((m) =>
+        m.id === botMsgId
+          ? { ...m, streaming: false, error: String(e instanceof Error ? e.message : e) }
+          : m,
+      );
+      persistSession();
+    } finally {
+      streaming = false;
+      activeCancel = null;
+      await tick();
+      scrollBottom();
+    }
+  }
+
+  async function insertSvgIntoDoc(msg: ChatMessage) {
+    const { extractInlineSvg } = await import("./skills/svgChart.ts");
+    const svg = extractInlineSvg(msg.content);
+    if (!svg) {
+      showToolToast("未在回复中找到有效的 <svg> 图表");
+      return;
+    }
+    const compact = svg
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .join("\n");
+    const block = `<div class="vsm-svg-figure">\n${compact}\n</div>`;
+    const targetSel = svgInsertTargetMap[msg.id];
+    const cur = $doc.content;
+    if (targetSel) {
+      const idx = cur.indexOf(targetSel);
+      if (idx >= 0) {
+        const end = idx + targetSel.length;
+        const next = `${cur.slice(0, end)}\n\n${block}\n${cur.slice(end)}`;
+        onApplyDocEdit(next);
+        showToolToast("✓ 已将 SVG 图表插入选中内容下方（可 Ctrl+Z 撤销）");
+        return;
+      }
+    }
+    const sep = cur.endsWith("\n") ? "\n" : "\n\n";
+    onApplyDocEdit(`${cur}${sep}${block}\n`);
+    showToolToast("✓ 已将 SVG 图表追加至文末（可 Ctrl+Z 撤销）");
+  }
+
+  async function runCodeAgentSkill(question?: string) {
+    if (streaming) return;
+    if (!isTauri) {
+      showToolToast("⚠ 代码深潜 Agent 仅桌面端可用");
+      return;
+    }
+    const q = question?.trim() ?? "";
+    if (!q) {
+      panelTab = "chat";
+      inputText = "/agent ";
+      await tick();
+      inputEl?.focus();
+      return;
+    }
+    panelTab = "chat";
+    const { runCodeDeepResearch } = await import("./skills/codeAgent.ts");
+    const userMsg: ChatMessage = {
+      id: `m-${Date.now()}-agu`,
+      role: "user",
+      content: `🕵️ 代码深潜：${q}`,
+      createdAt: Date.now(),
+    };
+    const botMsgId = `m-${Date.now()}-aga`;
+    const botMsg: ChatMessage = {
+      id: botMsgId,
+      role: "assistant",
+      content: "",
+      streaming: true,
+      createdAt: Date.now(),
+    };
+    messages = [...messages, userMsg, botMsg];
+    await tick();
+    scrollBottom();
+
+    streaming = true;
+    try {
+      const res = await runCodeDeepResearch({
+        question: q,
+        docPath: $doc.path,
+        docContent: $doc.content,
+        activeHeadingId: get(activeHeadingId),
+        linkedRepos,
+        profile: activeProfile,
+        proxyUrl: $aiConfig.proxyUrl,
+        locale: $settings.locale,
+        registerCancel(fn) {
+          activeCancel = fn;
+        },
+        onProgress(partial) {
+          messages = messages.map((m) =>
+            m.id === botMsgId ? { ...m, content: partial } : m,
+          );
+          scrollBottom();
+        },
+      });
+      messages = messages.map((m) =>
+        m.id === botMsgId
+          ? {
+              ...m,
+              content: res.content,
+              streaming: false,
+              sources: res.sources.length > 0 ? res.sources : undefined,
+              meta: res.meta,
+            }
+          : m,
+      );
+      persistSession();
+    } catch (e) {
+      messages = messages.map((m) =>
+        m.id === botMsgId
+          ? { ...m, streaming: false, error: String(e instanceof Error ? e.message : e) }
+          : m,
+      );
+      persistSession();
+    } finally {
+      streaming = false;
+      activeCancel = null;
+      await tick();
+      scrollBottom();
+    }
+  }
+
+  function runSkillById(skill: AiSkillDef) {
+    switch (skill.id) {
+      case "summary":
+        void runSummary();
+        break;
+      case "mindmap":
+        void runMindmap();
+        break;
+      case "xray":
+        void runXRay();
+        break;
+      case "quiz":
+        void runQuiz();
+        break;
+      case "editDoc":
+        panelTab = "chat";
+        editMode = !editMode;
+        if (editMode) void tick().then(() => inputEl?.focus());
+        break;
+      case "docAudit":
+        void runDocAuditSkill();
+        break;
+      case "svgChart":
+        void runSvgChartSkill(inputText.trim() || undefined);
+        if (inputText.trim()) inputText = "";
+        break;
+      case "lens":
+        lensMenuOpen = !lensMenuOpen;
+        break;
+      case "codeAgent":
+        void runCodeAgentSkill(inputText.trim() || undefined);
+        if (inputText.trim()) inputText = "";
+        break;
+      case "docVsCode":
+        void runDocVsCodeCheck();
+        break;
+      case "gitSync":
+        void runGitSyncSkill(inputText.trim() || undefined);
+        if (inputText.trim()) inputText = "";
+        break;
+      case "codingTools":
+        toggleCodingToolsMenu();
+        break;
+      case "folderGuide":
+        void runFolderGuide();
+        break;
+      case "wikiLinker":
+        void runWikiLinkerSkill();
+        break;
+    }
+  }
+
+  function handleToggleHunk(msgId: string, hunkId: string) {
+    const curMap = editHunkSelections[msgId] ?? {};
+    const nextVal = !(curMap[hunkId] ?? true);
+    editHunkSelections = {
+      ...editHunkSelections,
+      [msgId]: { ...curMap, [hunkId]: nextVal },
+    };
+  }
+
+  function applyPlanHunks(msg: ChatMessage, singleHunkId?: string) {
+    const plan = msg.editPlan;
+    if (!plan) return;
+    const selectedIds = new Set<string>();
+    if (singleHunkId) {
+      selectedIds.add(singleHunkId);
+    } else {
+      for (const h of plan.hunks) {
+        if (editHunkSelections[msg.id]?.[h.id] ?? true) selectedIds.add(h.id);
+      }
+    }
+    if (selectedIds.size === 0) {
+      showToolToast("请先勾选至少一项修改");
+      return;
+    }
+
+    const beforeDoc = $doc.content;
+    const { nextDoc, appliedIds, failedIds } = applyDocEditHunks(
+      beforeDoc,
+      plan.hunks,
+      selectedIds,
+    );
+    if (appliedIds.length === 0) {
+      showToolToast("⚠ 未在当前文档中找到匹配的原文片段（可能文档已变更）");
+      return;
+    }
+
+    const snapshotBefore = plan.snapshotBefore ?? beforeDoc;
+    onApplyDocEdit(nextDoc);
+
+    const mergedApplied = Array.from(
+      new Set([...(plan.appliedHunkIds ?? []), ...appliedIds]),
+    );
+    messages = messages.map((m) =>
+      m.id === msg.id && m.editPlan
+        ? {
+            ...m,
+            editPlan: {
+              ...m.editPlan,
+              applied: true,
+              appliedHunkIds: mergedApplied,
+              snapshotBefore,
+            },
+          }
+        : m,
+    );
+    persistSession();
+    const failNote = failedIds.length > 0 ? `（${failedIds.length} 处未匹配已跳过）` : "";
+    showToolToast(
+      `✓ 已应用 ${appliedIds.length} 处修改${failNote}，可按 Ctrl+Z 或点「撤回」恢复`,
+    );
+  }
+
+  function revertPlan(msg: ChatMessage) {
+    const snap = msg.editPlan?.snapshotBefore;
+    if (snap === undefined) return;
+    onApplyDocEdit(snap);
+    messages = messages.map((m) =>
+      m.id === msg.id && m.editPlan
+        ? {
+            ...m,
+            editPlan: {
+              ...m.editPlan,
+              applied: false,
+              appliedHunkIds: [],
+              snapshotBefore: undefined,
+            },
+          }
+        : m,
+    );
+    persistSession();
+    showToolToast("↩ 已撤回本次 AI 文档修改");
+  }
+
+  async function switchThread(threadId: string) {
+    if (streaming || compactBusy || threadId === currentThreadId) return;
+    const hit = threads.find((t) => t.id === threadId);
+    if (!hit) return;
+    persistSession();
+    currentThreadId = hit.id;
+    messages = hit.messages;
+    compactedSummary = hit.compactedSummary;
+    if (isPrimary) {
+      await setActiveDocAiThread($activeId, $doc.path, hit.id, $aiConfig.persistHistory ?? true);
+    }
+    await tick();
+    scrollBottom();
+  }
+
+  async function createNewThread(title?: string) {
+    if (streaming || compactBusy) return null;
+    persistSession();
+    const { session, thread } = await createDocAiThread(
+      $activeId,
+      $doc.path,
+      title,
+      $aiConfig.persistHistory ?? true,
+    );
+    threads = session.threads ?? [thread];
+    currentThreadId = thread.id;
+    messages = [];
+    compactedSummary = undefined;
+    showToolToast(`✓ 已新建对话「${thread.title}」`);
+    return thread;
+  }
+
+  async function removeThread(threadId: string) {
+    if (streaming || compactBusy) return;
+    const session = await deleteDocAiThread(
+      $activeId,
+      $doc.path,
+      threadId,
+      $aiConfig.persistHistory ?? true,
+    );
+    threads = session.threads ?? [];
+    if (currentThreadId === threadId) {
+      const next =
+        threads.find((t) => t.id === session.activeThreadId) ?? threads[0];
+      if (next) {
+        currentThreadId = next.id;
+        messages = next.messages;
+        compactedSummary = next.compactedSummary;
+      }
+    }
+  }
+
+  async function spawnNewAiWindow(title?: string) {
+    persistSession();
+    const { session, thread } = await createDocAiThread(
+      $activeId,
+      $doc.path,
+      title,
+      $aiConfig.persistHistory ?? true,
+    );
+    threads = session.threads ?? threads;
+    onSpawnNewWindow(thread.id, thread.title);
+    showToolToast(`🪟 已新开独立 AI 对话窗「${thread.title}」`);
+  }
+
+  function popOutCurrentThread() {
+    persistSession();
+    const cur = currentThreadObj();
+    onSpawnNewWindow(cur.id, cur.title);
+  }
+
+  async function clearCurrentThread() {
+    clearMenuOpen = false;
+    if (!currentThreadId) return;
+    if (activeCancel) {
+      await activeCancel();
+      activeCancel = null;
+      streaming = false;
+    }
+    const session = await clearDocAiThread(
+      $activeId,
+      $doc.path,
+      currentThreadId,
+      $aiConfig.persistHistory ?? true,
+    );
+    threads = session.threads ?? threads;
+    messages = [];
+    compactedSummary = undefined;
+    showToolToast("✓ 已清空当前对话");
+  }
+
+  async function clearAllThreadsForDoc() {
+    clearMenuOpen = false;
+    if (activeCancel) {
+      await activeCancel();
+      activeCancel = null;
+      streaming = false;
+    }
+    await clearDocAiSession($activeId, $doc.path);
+    const fresh = createEmptyThread("默认对话");
+    threads = [fresh];
+    currentThreadId = fresh.id;
+    messages = [];
+    compactedSummary = undefined;
+    showToolToast("✓ 已清空当前文档全部 AI 会话");
+  }
+
+  async function runCompactHistory(focus?: string) {
+    if (streaming || compactBusy) return;
+    const validMsgs = messages.filter((m) => !m.error && m.content.trim());
+    if (validMsgs.length < 2) {
+      showToolToast("当前对话较短，无需压缩");
+      return;
+    }
+    panelTab = "chat";
+    compactBusy = true;
+    const t0 = performance.now();
+    try {
+      const summary = await completeAiChat({
+        profile: activeProfile,
+        proxyUrl: $aiConfig.proxyUrl,
+        messages: [
+          {
+            role: "system",
+            content: buildCopilotSystemPrompt($settings.locale),
+          },
+          {
+            role: "user",
+            content: buildCompactHistoryPrompt(validMsgs, focus),
+          },
+        ],
+        temperature: 0.2,
+      });
+      const cleanSummary = summary.trim();
+      if (!cleanSummary) throw new Error("模型未返回有效摘要");
+      const elapsedMs = Math.round(performance.now() - t0);
+      const compactedMsg: ChatMessage = {
+        id: `m-${Date.now()}-compact`,
+        role: "assistant",
+        content: cleanSummary,
+        isCompacted: true,
+        meta: {
+          model: activeProfile.model.trim() || liveTarget?.model || "",
+          elapsedMs,
+        },
+        createdAt: Date.now(),
+      };
+      messages = [compactedMsg];
+      compactedSummary = cleanSummary;
+      persistSession();
+      showToolToast(`🗜 已将 ${validMsgs.length} 条对话压缩为上下文摘要`);
+      await tick();
+      scrollBottom();
+    } catch (e) {
+      showToolToast(`⚠ 压缩失败：${String(e instanceof Error ? e.message : e)}`);
+    } finally {
+      compactBusy = false;
+    }
+  }
+
+  function showSlashHelpMessage() {
+    const helpMsg: ChatMessage = {
+      id: `m-${Date.now()}-help`,
+      role: "assistant",
+      content: [
+        "### ⌨️ 可用斜杠指令",
+        "",
+        "- `/edit <指令>`：生成可预览 Diff 并直接改写文档",
+        "- `/audit [重点]`：全文 AI 审校体检并逐条一键修复",
+        "- `/svg [说明]`：文字/表格转化为自适应纯矢量 SVG 图表",
+        "- `/agent <问题>`：只读多步深潜检索关联代码库（附真实行号）",
+        "- `/git [说明]`：只读分析 Git 变更并同步更新文档",
+        "- `/verify` / `/guide` / `/wikilink`：源码核验 / 目录导览 / 自动双链织网",
+        "- `/summary` / `/mindmap` / `/xray` / `/quiz` / `/lens`：阅读理解工具",
+        "- `/compact [关注点]` / `/clear` / `/new` / `/newwin`：会话压缩、清空与多窗口",
+      ].join("\n"),
+      createdAt: Date.now(),
+    };
+    messages = [...messages, helpMsg];
+    void tick().then(scrollBottom);
+  }
+
   async function handleDispatchedAction(act: AiActionDispatch) {
     const sel = act.selection?.trim() ?? "";
     switch (act.action) {
+      case "editDoc":
+        panelTab = "chat";
+        editMode = true;
+        editSelection = sel;
+        await tick();
+        inputEl?.focus();
+        if (act.prompt) {
+          void sendDocEdit(act.prompt, sel);
+          editSelection = "";
+        }
+        break;
+      case "svgChart":
+        await runSvgChartSkill(act.prompt, sel || undefined);
+        break;
+      case "docAudit":
+        await runDocAuditSkill(act.prompt);
+        break;
+      case "codeAgent":
+        await runCodeAgentSkill(act.prompt || sel || undefined);
+        break;
+      case "gitSync":
+        await runGitSyncSkill(act.prompt);
+        break;
+      case "wikiLinker":
+        await runWikiLinkerSkill();
+        break;
       case "explain":
         await sendChat(`💡 解释选中内容：\n> ${sel}`, `请结合当前文档上下文，通俗清晰地解释下面这段内容（如含公式或代码请逐步拆解）：\n\n${sel}`);
         break;
@@ -1236,14 +2171,97 @@
 
   function submitChatInput() {
     const q = inputText.trim();
-    if (!q || streaming) return;
+    if (!q || streaming || compactBusy) return;
     inputText = "";
     histIndex = -1;
     histDraft = "";
+
+    // 解析斜杠指令
+    const slashMatch = q.match(/^\/([a-zA-Z]+)(?:\s+([\s\S]*))?$/);
+    if (slashMatch) {
+      const cmd = slashMatch[1].toLowerCase();
+      const arg = (slashMatch[2] ?? "").trim();
+      if (cmd === "compact") {
+        void runCompactHistory(arg || undefined);
+        return;
+      }
+      if (cmd === "clear") {
+        void clearCurrentThread();
+        return;
+      }
+      if (cmd === "new") {
+        void createNewThread(arg || undefined);
+        return;
+      }
+      if (cmd === "newwin") {
+        void spawnNewAiWindow(arg || undefined);
+        return;
+      }
+      if (cmd === "edit") {
+        if (arg) {
+          const sel = editSelection;
+          editSelection = "";
+          void sendDocEdit(arg, sel || undefined);
+        } else {
+          editMode = true;
+          void tick().then(() => inputEl?.focus());
+        }
+        return;
+      }
+      if (cmd === "audit") { void runDocAuditSkill(arg || undefined); return; }
+      if (cmd === "svg") { void runSvgChartSkill(arg || undefined, editSelection || undefined); editSelection = ""; return; }
+      if (cmd === "agent") { void runCodeAgentSkill(arg || undefined); return; }
+      if (cmd === "git") { void runGitSyncSkill(arg || undefined); return; }
+      if (cmd === "verify") { void runDocVsCodeCheck(); return; }
+      if (cmd === "wikilink") { void runWikiLinkerSkill(); return; }
+      if (cmd === "summary") { void runSummary(); return; }
+      if (cmd === "mindmap") { void runMindmap(); return; }
+      if (cmd === "xray") { void runXRay(); return; }
+      if (cmd === "guide") { void runFolderGuide(); return; }
+      if (cmd === "quiz") { void runQuiz(); return; }
+      if (cmd === "lens") {
+        const l = arg === "newbie" || arg === "editor" ? arg : "architect";
+        void runLens(l);
+        return;
+      }
+      if (cmd === "help") {
+        showSlashHelpMessage();
+        return;
+      }
+    }
+
+    if (editMode) {
+      const sel = editSelection;
+      editSelection = "";
+      void sendDocEdit(q, sel || undefined);
+      return;
+    }
+
     void sendChat(q, q);
   }
 
+  function applySlashAutocomplete(cmd: string) {
+    const noArg = new Set([
+      "/clear",
+      "/help",
+      "/verify",
+      "/wikilink",
+      "/summary",
+      "/mindmap",
+      "/xray",
+      "/guide",
+      "/quiz",
+    ]);
+    inputText = noArg.has(cmd) ? cmd : `${cmd} `;
+    inputEl?.focus();
+  }
+
   function handleComposerKeydown(e: KeyboardEvent) {
+    if (e.key === "Tab" && filteredSlashCmds.length > 0 && slashQuery !== null) {
+      e.preventDefault();
+      applySlashAutocomplete(filteredSlashCmds[0].cmd);
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       submitChatInput();
@@ -1312,6 +2330,15 @@
     }
     if (showFilePicker && el && !el.closest(".at-wrap")) {
       showFilePicker = false;
+    }
+    if (clearMenuOpen && el && !el.closest(".clear-wrap")) {
+      clearMenuOpen = false;
+    }
+    if (toolboxOpen && el && !el.closest(".scene-bar")) {
+      toolboxOpen = false;
+    }
+    if (lensMenuOpen && el && !el.closest(".lens-wrap")) {
+      lensMenuOpen = false;
     }
   }}
 />
@@ -1398,15 +2425,32 @@
       on:click={exportChatToTab}
       title="导出当前文档 AI 对话记录到新标签"
     >📤</button>
-    <button
-      type="button"
-      class="icon-btn"
-      on:click={() => {
-        messages = [];
-        void clearDocAiSession($activeId, $doc.path).then(() => persistSession());
-      }}
-      title="清空当前文档对话"
-    >🗑</button>
+    <div class="clear-wrap">
+      <button
+        type="button"
+        class="icon-btn"
+        on:click|stopPropagation={() => (clearMenuOpen = !clearMenuOpen)}
+        title="清空对话历史"
+      >🗑</button>
+      {#if clearMenuOpen}
+        <div
+          class="pop-ctrl-menu clear-menu"
+          role="menu"
+          tabindex="-1"
+          on:click|stopPropagation
+          on:keydown={(e) => {
+            if (e.key === "Escape") clearMenuOpen = false;
+          }}
+        >
+          <button type="button" class="pc-item" role="menuitem" on:click={() => void clearCurrentThread()}>
+            🧹 清空当前对话 (/clear)
+          </button>
+          <button type="button" class="pc-item danger" role="menuitem" on:click={() => void clearAllThreadsForDoc()}>
+            🗑 清空本文档全部会话
+          </button>
+        </div>
+      {/if}
+    </div>
     <button
       type="button"
       class="icon-btn"
@@ -1416,10 +2460,18 @@
     <button
       type="button"
       class="icon-btn"
-      class:active-mode={isFloating}
-      on:click={onToggleFloat}
-      title={isFloating ? "停靠回右侧边栏" : "切换为可拖动悬浮对话框"}
-    >{isFloating ? "📌" : "🪟"}</button>
+      on:click={() => void spawnNewAiWindow()}
+      title="新开独立 AI 对话窗（支持多窗并行）"
+    >➕</button>
+    {#if isPrimary}
+      <button
+        type="button"
+        class="icon-btn"
+        class:active-mode={isFloating}
+        on:click={onToggleFloat}
+        title={isFloating ? "停靠回右侧边栏" : "切换为可拖动悬浮对话框"}
+      >{isFloating ? "📌" : "🪟"}</button>
+    {/if}
     <button
       type="button"
       class="icon-btn"
@@ -1429,8 +2481,8 @@
     <button
       type="button"
       class="icon-btn"
-      on:click={() => aiPanelOpen.set(false)}
-      title="关闭 AI 抽屉"
+      on:click={() => (onClose ? onClose() : aiPanelOpen.set(false))}
+      title="关闭 AI 窗口"
     >×</button>
   </div>
 
@@ -1519,17 +2571,57 @@
         ></div>
       {/if}
 
+      {#if editMode || editSelection}
+        <div class="edit-mode-bar">
+          <span class="emb-badge">✏️ 文档修改模式</span>
+          {#if editSelection}
+            <span class="emb-sel" title={editSelection}>聚焦：{editSelection.slice(0, 36)}{editSelection.length > 36 ? "…" : ""}</span>
+            <button type="button" class="emb-x" on:click={() => (editSelection = "")} title="清除选区聚焦">×</button>
+          {:else}
+            <span class="emb-hint">输入修改要求，将生成 Diff 预览卡片供勾选应用</span>
+          {/if}
+          <button type="button" class="emb-exit" on:click={() => { editMode = false; editSelection = ""; }}>退出</button>
+        </div>
+      {/if}
+
+      {#if filteredSlashCmds.length > 0 && slashQuery !== null}
+        <div class="slash-menu" role="menu">
+          {#each filteredSlashCmds as sc}
+            <button
+              type="button"
+              class="slash-item"
+              role="menuitem"
+              on:click={() => applySlashAutocomplete(sc.cmd)}
+            >
+              <span class="si-cmd">{sc.usage}</span>
+              <span class="si-desc">{sc.desc}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+
       <div class="input-area">
         <textarea
           class="chat-input"
+          class:edit-active={editMode}
           style="height: {inputHeight}px"
+          bind:this={inputEl}
           bind:value={inputText}
-          placeholder="针对文档提问（Enter 发送，Shift+Enter 换行，↑ 回溯历史）..."
+          placeholder={editMode
+            ? "描述你要对当前文档做的修改（Enter 生成 Diff 预览，/edit 可快速调用）..."
+            : "提问或输入 /compact、/clear、/new、/newwin、/edit（Enter 发送）..."}
           on:keydown={handleComposerKeydown}
         ></textarea>
         <div class="send-col">
-          {#if !composerFloating}
-            <div class="dock-btns">
+          <div class="dock-btns">
+            <button
+              type="button"
+              class="dock-btn"
+              class:active={editMode}
+              on:click={() => (editMode = !editMode)}
+              title={editMode ? "切回普通伴读问答" : "切换为文档修改模式（生成可预览 Diff 并一键应用）"}
+            >✏️</button>
+            {#if !composerFloating}
               <button
                 type="button"
                 class="dock-btn"
@@ -1552,17 +2644,17 @@
                   title="脱离面板自由悬浮（可拖动与缩放）"
                 >🎈</button>
               {/if}
-            </div>
-          {/if}
+            {/if}
+          </div>
           {#if streaming}
             <button type="button" class="send-btn stop" on:click={() => activeCancel?.()}>⏹ 停止</button>
           {:else}
             <button
               type="button"
               class="send-btn"
-              disabled={!inputText.trim()}
+              disabled={!inputText.trim() || compactBusy}
               on:click={submitChatInput}
-            >发送</button>
+            >{editMode ? "生成修改" : "发送"}</button>
           {/if}
         </div>
       </div>
@@ -1588,6 +2680,59 @@
       {/if}
     {/snippet}
 
+    <div class="thread-bar">
+      <div class="thread-scroll">
+        {#each threads as th (th.id)}
+          <div class="thread-pill" class:active={th.id === currentThreadId}>
+            <button
+              type="button"
+              class="tp-btn"
+              title={`${th.title}（${th.messages.length} 条消息）`}
+              on:click={() => void switchThread(th.id)}
+            >{th.title}</button>
+            {#if threads.length > 1}
+              <button
+                type="button"
+                class="tp-close"
+                title="关闭此对话标签"
+                on:click|stopPropagation={() => void removeThread(th.id)}
+              >×</button>
+            {/if}
+          </div>
+        {/each}
+      </div>
+      <div class="thread-actions">
+        <button
+          type="button"
+          class="ta-btn"
+          disabled={streaming || compactBusy}
+          on:click={() => void createNewThread()}
+          title="新建对话标签 (/new)"
+        >+</button>
+        <button
+          type="button"
+          class="ta-btn"
+          disabled={streaming || compactBusy}
+          on:click={popOutCurrentThread}
+          title="将当前对话弹出为独立悬浮窗"
+        >↗</button>
+        <button
+          type="button"
+          class="ta-btn"
+          disabled={streaming || compactBusy}
+          on:click={() => void spawnNewAiWindow()}
+          title="新开独立 AI 对话窗 (/newwin)"
+        >🪟+</button>
+        <button
+          type="button"
+          class="ta-btn"
+          disabled={streaming || compactBusy || messages.length < 2}
+          on:click={() => void runCompactHistory()}
+          title="压缩当前对话历史为摘要 (/compact)"
+        >{compactBusy ? "…" : "🗜"}</button>
+      </div>
+    </div>
+
     {#if aiToolsCollapsed}
       <button type="button" class="tools-summary" on:click={toggleToolsCollapsed}>
         <span>
@@ -1603,12 +2748,20 @@
         class="scope-sel"
         bind:value={scopeMode}
         on:change={() => updateAiConfig({ defaultScopeMode: scopeMode })}
-        title="主文档检索范围（已启用的下方关联目录会在所有模式下自动叠加联合检索）"
+        title="主文档检索范围（已启用的关联目录会在所有模式下自动叠加联合检索）"
       >
         <option value="single">文档范围：当前文档</option>
         <option value="tabs">文档范围：所有已开标签</option>
         <option value="folder">文档范围：同目录多文档</option>
       </select>
+      {#if isTauri && !showRepoBar}
+        <button
+          type="button"
+          class="chip"
+          on:click={() => (repoBarExpanded = true)}
+          title="展开关联代码库或资料目录栏"
+        >📂 目录</button>
+      {/if}
       <div class="at-wrap">
         <button type="button" class="chip" on:click|stopPropagation={toggleFilePicker}>
           @文件 {extraFilePaths.length ? `(${extraFilePaths.length})` : ""}
@@ -1672,7 +2825,7 @@
       </div>
     </div>
 
-    {#if isTauri}
+    {#if showRepoBar}
       <div class="repo-bar">
         <button
           type="button"
@@ -1751,130 +2904,182 @@
       </div>
     {/if}
 
-    <div class="action-chips">
-      <button type="button" class="chip" on:click={runSummary} disabled={streaming}>📝 导读</button>
-      <button type="button" class="chip" on:click={runMindmap} disabled={streaming}>🗺️ 脑图</button>
-      <button type="button" class="chip" on:click={runXRay} disabled={xrayBusy}>
-        {xrayBusy ? "扫描中..." : "🖍️ X光"}
-      </button>
-      {#if $activeXRay.length > 0}
-        <button type="button" class="chip primary" on:click={handleSolidifyClick}>✨ 固化标黄</button>
-      {/if}
-      <button type="button" class="chip" on:click={() => runDocVsCodeCheck()} disabled={streaming}>🔍 核验</button>
-      <button type="button" class="chip" on:click={runFolderGuide} disabled={streaming}>📑 导览</button>
+    <div class="scene-bar">
       <select
-        class="chip-sel"
-        value=""
-        disabled={streaming}
-        on:change={(e) => {
-          const val = e.currentTarget.value as "architect" | "newbie" | "editor" | "";
-          e.currentTarget.value = "";
-          if (val) void runLens(val);
-        }}
+        class="scene-sel"
+        value={configuredScene}
+        on:change={(e) => updateAiConfig({ activeScene: e.currentTarget.value as AiSceneId })}
+        title="切换 AI 工作台场景视角（当前：{effectiveScene === 'read' ? '阅读' : effectiveScene === 'write' ? '写作' : effectiveScene === 'dev' ? '研发' : '自定义常用'}）"
       >
-        <option value="">🎭 透镜审阅</option>
-        <option value="architect">🏗️ 挑刺架构师</option>
-        <option value="newbie">🌱 新人读者</option>
-        <option value="editor">✂️ 精简主编</option>
+        {#each AI_SCENE_OPTIONS as opt}
+          <option value={opt.id}>{opt.shortLabel}</option>
+        {/each}
       </select>
-      {#if isTauri}
-        <div class="tool-wrap">
-          <button
-            type="button"
-            class="chip"
-            class:primary={Boolean(handoffSelection)}
-            on:click|stopPropagation={toggleCodingToolsMenu}
-            title="携带当前文档/划词上下文与关联源码库，一键拉起 Claude Code / Codex / Cursor / VS Code"
-          >🚀 编程工具 ▾</button>
-          {#if codingToolsOpen}
-            <div
-              class="tool-menu"
-              role="menu"
-              tabindex="-1"
-              on:click|stopPropagation
-              on:keydown={(e) => {
-                if (e.key === "Escape") codingToolsOpen = false;
-              }}
-            >
-              <div class="tm-head">
-                {#if linkedRepos.length + (docDir($doc.path) ? 1 : 0) > 1}
-                  <select
-                    class="tm-dir-sel"
-                    bind:value={selectedToolWorkDir}
-                    title="选择主工作目录，其余已启用关联目录将作为附加参考目录一并传入"
-                  >
-                    {#each linkedRepos as repo}
-                      <option value={repo}>主目录：{basename(repo)}</option>
-                    {/each}
-                    {#if docDir($doc.path) && !linkedRepos.includes(docDir($doc.path) ?? "")}
-                      <option value={docDir($doc.path)}>文档目录：{basename(docDir($doc.path) ?? "")}</option>
-                    {/if}
-                  </select>
-                {:else}
-                  <span class="tm-dir" title={selectedToolWorkDir || "未指定目录"}>
-                    工作目录：{basename(selectedToolWorkDir) || "请先关联或选择目录"}
-                  </span>
-                {/if}
-                <button
-                  type="button"
-                  class="tm-refresh"
-                  on:click={() => void refreshCodingTools()}
-                  disabled={codingToolsLoading}
-                  title="重新检测已安装的编程工具"
-                >{codingToolsLoading ? "…" : "↻"}</button>
-              </div>
-              {#if linkedRepos.filter((d) => d.replace(/\\/g, "/").toLowerCase() !== selectedToolWorkDir.replace(/\\/g, "/").toLowerCase()).length > 0}
-                <div class="tm-extra">
-                  📎 同时附加 {linkedRepos.filter((d) => d.replace(/\\/g, "/").toLowerCase() !== selectedToolWorkDir.replace(/\\/g, "/").toLowerCase()).length} 个关联目录作为上下文参考
-                </div>
-              {/if}
-              <label
-                class="tm-safety"
-                class:unsafe={!codingToolReadOnly}
-                title="开启后：Claude Code 强制进入 --permission-mode plan、Codex 启用 --sandbox read-only，并注入只读提示词约束"
-              >
-                <input
-                  type="checkbox"
-                  checked={codingToolReadOnly}
-                  on:change={(e) =>
-                    updateAiConfig({ codingToolReadOnly: e.currentTarget.checked })}
-                />
-                <span>
-                  {codingToolReadOnly
-                    ? "🔒 只读分析模式（防误改/误删）"
-                    : "⚠️ 允许修改模式（谨慎操作）"}
-                </span>
-              </label>
-              {#if handoffSelection}
-                <div class="tm-sel">
-                  <span>聚焦：{handoffSelection.slice(0, 48)}{handoffSelection.length > 48 ? "…" : ""}</span>
-                  <button type="button" class="tm-clear-sel" on:click={() => (handoffSelection = "")} title="清除选中片段">×</button>
-                </div>
-              {/if}
-              {#if codingToolsLoading && codingTools.length === 0}
-                <div class="tm-empty">正在检测本机工具...</div>
-              {:else}
-                {#each codingTools as tool}
-                  <button
-                    type="button"
-                    class="tm-item"
-                    class:disabled={!tool.available}
-                    disabled={!tool.available}
-                    role="menuitem"
-                    title={tool.available ? tool.resolved_path : `未检测到 ${tool.name}`}
-                    on:click={() => void handleLaunchCodingTool(tool)}
-                  >
-                    <span class="tm-name">{tool.name}</span>
-                    <span class="tm-tag">
-                      {tool.available ? (tool.kind === "cli" ? "CLI" : tool.kind === "ide" ? "IDE" : "终端") : "未安装"}
-                    </span>
-                  </button>
-                {/each}
-              {/if}
+
+      <div class="scene-chips">
+        {#each visibleSceneSkills as skill (skill.id)}
+          {#if skill.id === "codingTools"}
+            <div class="tool-wrap">
+              <button
+                type="button"
+                class="chip"
+                class:primary={Boolean(handoffSelection)}
+                on:click|stopPropagation={toggleCodingToolsMenu}
+                title={skill.desc}
+              >{skill.shortLabel} ▾</button>
             </div>
+          {:else if skill.id === "lens"}
+            <div class="lens-wrap">
+              <button
+                type="button"
+                class="chip"
+                disabled={streaming}
+                on:click|stopPropagation={() => (lensMenuOpen = !lensMenuOpen)}
+                title={skill.desc}
+              >{skill.shortLabel} ▾</button>
+            </div>
+          {:else}
+            <button
+              type="button"
+              class="chip"
+              class:primary={skill.id === "editDoc" && editMode}
+              disabled={skill.id === "xray" ? xrayBusy : streaming}
+              on:click|stopPropagation={() => runSkillById(skill)}
+              title={`${skill.desc}（${skill.slash}）`}
+            >{skill.id === "xray" && xrayBusy ? "扫描中..." : skill.shortLabel}</button>
+          {/if}
+        {/each}
+        {#if $activeXRay.length > 0}
+          <button type="button" class="chip primary" on:click={handleSolidifyClick}>✨ 固化</button>
+        {/if}
+      </div>
+
+      <button
+        type="button"
+        class="toolbox-btn"
+        class:active={toolboxOpen}
+        on:click|stopPropagation={() => (toolboxOpen = !toolboxOpen)}
+        title="打开全部 AI 技能工具箱（支持搜索与钉选到常用）"
+      >⊞</button>
+
+      {#if lensMenuOpen}
+        <div
+          class="pop-ctrl-menu lens-menu"
+          role="menu"
+          tabindex="-1"
+          on:click|stopPropagation
+          on:keydown={(e) => {
+            if (e.key === "Escape") lensMenuOpen = false;
+          }}
+        >
+          <button type="button" class="pc-item" role="menuitem" on:click={() => { lensMenuOpen = false; void runLens("architect"); }}>
+            🏗️ 挑刺架构师审阅
+          </button>
+          <button type="button" class="pc-item" role="menuitem" on:click={() => { lensMenuOpen = false; void runLens("newbie"); }}>
+            🌱 新人读者审阅
+          </button>
+          <button type="button" class="pc-item" role="menuitem" on:click={() => { lensMenuOpen = false; void runLens("editor"); }}>
+            ✂️ 精简主编审阅
+          </button>
+        </div>
+      {/if}
+
+      {#if isTauri && codingToolsOpen}
+        <div
+          class="tool-menu"
+          role="menu"
+          tabindex="-1"
+          on:click|stopPropagation
+          on:keydown={(e) => {
+            if (e.key === "Escape") codingToolsOpen = false;
+          }}
+        >
+          <div class="tm-head">
+            {#if linkedRepos.length + (docDir($doc.path) ? 1 : 0) > 1}
+              <select
+                class="tm-dir-sel"
+                bind:value={selectedToolWorkDir}
+                title="选择主工作目录，其余已启用关联目录将作为附加参考目录一并传入"
+              >
+                {#each linkedRepos as repo}
+                  <option value={repo}>主目录：{basename(repo)}</option>
+                {/each}
+                {#if docDir($doc.path) && !linkedRepos.includes(docDir($doc.path) ?? "")}
+                  <option value={docDir($doc.path)}>文档目录：{basename(docDir($doc.path) ?? "")}</option>
+                {/if}
+              </select>
+            {:else}
+              <span class="tm-dir" title={selectedToolWorkDir || "未指定目录"}>
+                工作目录：{basename(selectedToolWorkDir) || "请先关联或选择目录"}
+              </span>
+            {/if}
+            <button
+              type="button"
+              class="tm-refresh"
+              on:click={() => void refreshCodingTools()}
+              disabled={codingToolsLoading}
+              title="重新检测已安装的编程工具"
+            >{codingToolsLoading ? "…" : "↻"}</button>
+          </div>
+          {#if linkedRepos.filter((d) => d.replace(/\\/g, "/").toLowerCase() !== selectedToolWorkDir.replace(/\\/g, "/").toLowerCase()).length > 0}
+            <div class="tm-extra">
+              📎 同时附加 {linkedRepos.filter((d) => d.replace(/\\/g, "/").toLowerCase() !== selectedToolWorkDir.replace(/\\/g, "/").toLowerCase()).length} 个关联目录作为上下文参考
+            </div>
+          {/if}
+          <label
+            class="tm-safety"
+            class:unsafe={!codingToolReadOnly}
+            title="开启后：Claude Code 强制进入 --permission-mode plan、Codex 启用 --sandbox read-only，并注入只读提示词约束"
+          >
+            <input
+              type="checkbox"
+              checked={codingToolReadOnly}
+              on:change={(e) =>
+                updateAiConfig({ codingToolReadOnly: e.currentTarget.checked })}
+            />
+            <span>
+              {codingToolReadOnly
+                ? "🔒 只读分析模式（防误改/误删）"
+                : "⚠️ 允许修改模式（谨慎操作）"}
+            </span>
+          </label>
+          {#if handoffSelection}
+            <div class="tm-sel">
+              <span>聚焦：{handoffSelection.slice(0, 48)}{handoffSelection.length > 48 ? "…" : ""}</span>
+              <button type="button" class="tm-clear-sel" on:click={() => (handoffSelection = "")} title="清除选中片段">×</button>
+            </div>
+          {/if}
+          {#if codingToolsLoading && codingTools.length === 0}
+            <div class="tm-empty">正在检测本机工具...</div>
+          {:else}
+            {#each codingTools as tool}
+              <button
+                type="button"
+                class="tm-item"
+                class:disabled={!tool.available}
+                disabled={!tool.available}
+                role="menuitem"
+                title={tool.available ? tool.resolved_path : `未检测到 ${tool.name}`}
+                on:click={() => void handleLaunchCodingTool(tool)}
+              >
+                <span class="tm-name">{tool.name}</span>
+                <span class="tm-tag">
+                  {tool.available ? (tool.kind === "cli" ? "CLI" : tool.kind === "ide" ? "IDE" : "终端") : "未安装"}
+                </span>
+              </button>
+            {/each}
           {/if}
         </div>
       {/if}
+
+      <AiSkillToolbox
+        open={toolboxOpen}
+        isDesktop={isTauri}
+        pinnedIds={$aiConfig.pinnedSkills ?? []}
+        onRunSkill={runSkillById}
+        onTogglePin={(id) => togglePinnedSkill(id)}
+        onClose={() => (toolboxOpen = false)}
+      />
     </div>
 
     {#if toolToast}
@@ -1894,7 +3099,7 @@
             支持长文导读、可点击跳转的 Mermaid 全景脑图、三色 X 光重点透视、多文档 @文件问答、费曼闯关自测与代码库一致性核验。
           </div>
           <div class="w-tips">
-            提示：编辑区输入 <code>/ai 指令</code> 回车可就地改写，按 <code>Ctrl+Shift+V</code> 可粘贴截图转公式/表格。
+            提示：切换上方 <code>阅读 / 写作 / 研发</code> 场景栏或点 <code>⊞</code> 打开全量技能箱；输入 <code>/svg</code> 画矢量图、<code>/audit</code> 全文体检、<code>/agent</code> 深潜代码。
           </div>
         </div>
       {/if}
@@ -1906,10 +3111,26 @@
           {:else if msg.error}
             <div class="msg-err">⚠ {msg.error}</div>
           {:else}
+            {#if msg.isCompacted}
+              <div class="msg-compacted-badge">🗜 历史上下文已压缩 · 后续提问将自动携带此摘要</div>
+            {/if}
             <div
               class="prose msg-prose"
+              class:compacted-prose={msg.isCompacted}
               use:renderAiMarkdown={{ content: msg.content || "…", links: msg.mindmapLinks }}
             ></div>
+            {#if !msg.streaming && msg.editPlan}
+              <AiEditPlanCard
+                plan={msg.editPlan}
+                docContent={$doc.content}
+                selections={editHunkSelections[msg.id] ?? {}}
+                onToggleHunk={(hid) => handleToggleHunk(msg.id, hid)}
+                onApplySelected={() => applyPlanHunks(msg)}
+                onApplySingle={(hid) => applyPlanHunks(msg, hid)}
+                onRevert={() => revertPlan(msg)}
+                onJumpLine={(ln) => onJumpLine(ln)}
+              />
+            {/if}
             {#if msg.mindmapLinks?.length}
               <div class="mindmap-links">
                 {#each msg.mindmapLinks as lk}
@@ -1972,6 +3193,23 @@
                   on:click={() => onInsertIntoDoc(msg.content, true)}
                   title="作为 Callout 提示块插入原文档开头"
                 >插为文首</button>
+                {#if /<svg\b[\s\S]*?<\/svg\s*>/i.test(msg.content)}
+                  <button
+                    type="button"
+                    class="ma-btn primary-chip"
+                    on:click={() => void insertSvgIntoDoc(msg)}
+                    title="将该 SVG 矢量图表安全嵌入当前文档（支持 Ctrl+Z 撤销）"
+                  >📊 插入图表到文档</button>
+                {/if}
+                {#if !msg.editPlan && !msg.isCompacted}
+                  <button
+                    type="button"
+                    class="ma-btn"
+                    disabled={streaming}
+                    on:click={() => void sendDocEdit("请把上一条 AI 建议落实为当前文档的具体修改", undefined, msg.content)}
+                    title="让 AI 将这条建议转化为可预览并直接应用到文档的补丁"
+                  >✏️ 转为修改</button>
+                {/if}
                 <button
                   type="button"
                   class="ma-btn"
@@ -2015,96 +3253,26 @@
       </div>
     {/if}
   {:else if panelTab === "quiz"}
-    <div class="quiz-pane">
-      <div class="quiz-head">
-        <button type="button" class="chip primary" on:click={runQuiz} disabled={quizBusy}>
-          {quizBusy ? "正在出题..." : "🎯 基于当前文档出题"}
-        </button>
-        {#if quizItems.length > 0}
-          <span class="quiz-score">得分 {quizScore}/{quizItems.length}（已答 {quizAnsweredCount}）</span>
-          <button type="button" class="chip" on:click={exportQuizToTab} title="导出题目与解析为 Markdown">📤 导出</button>
-          <button type="button" class="chip" on:click={clearQuiz} title="清空当前自测记录">清空</button>
-        {/if}
-      </div>
-      {#if quizError}
-        <div class="msg-err">⚠ {quizError}</div>
-      {:else if quizItems.length === 0 && !quizBusy}
-        <div class="welcome">点击上方按钮，AI 会针对当前文档的核心机制与易错点生成 4 道自测题，作答后可点击直达原文依据。</div>
-      {:else}
-        {#each quizItems as q, qi}
-          <div class="quiz-card">
-            <div class="q-title">{qi + 1}. {q.question}</div>
-            <div class="q-opts">
-              {#each q.options as opt, oi}
-                {@const picked = quizAnswers[qi]}
-                <button
-                  type="button"
-                  class="q-opt"
-                  class:correct={picked !== undefined && oi === q.answerIndex}
-                  class:wrong={picked === oi && oi !== q.answerIndex}
-                  on:click={() => selectQuizAnswer(qi, oi)}
-                >{opt}</button>
-              {/each}
-            </div>
-            {#if quizAnswers[qi] !== undefined}
-              <div class="q-exp">
-                <div>{q.explanation}</div>
-                {#if q.line || q.headingId}
-                  <button
-                    type="button"
-                    class="mm-link"
-                    on:click={() => {
-                      if (q.line && q.line > 0) onJumpLine(q.line - 1);
-                      else if (q.headingId) onJumpHeading(slugify(q.headingId));
-                    }}
-                  >📍 跳转到原文依据{q.line ? ` (第 ${q.line} 行)` : ""}</button>
-                {/if}
-              </div>
-            {/if}
-          </div>
-        {/each}
-      {/if}
-    </div>
+    <AiQuizPane
+      items={quizItems}
+      answers={quizAnswers}
+      busy={quizBusy}
+      error={quizError}
+      onRunQuiz={() => void runQuiz()}
+      onSelectAnswer={selectQuizAnswer}
+      onExport={exportQuizToTab}
+      onClear={clearQuiz}
+      onJumpLine={(ln) => onJumpLine(ln)}
+      onJumpHeading={(id) => onJumpHeading(id)}
+    />
   {:else}
-    <div class="notes-pane">
-      <div class="notes-head">
-        <button
-          type="button"
-          class="chip"
-          disabled={$currentAnnotations.length === 0}
-          on:click={exportNotesToTab}
-        >📤 导出为读书笔记 (.md)</button>
-        <button
-          type="button"
-          class="chip"
-          disabled={$currentAnnotations.length === 0}
-          on:click={() => void clearSidecarAnnotations($doc.path)}
-        >清空</button>
-      </div>
-      {#if $currentAnnotations.length === 0}
-        <div class="welcome">
-          阅读区划词选择「🟡/🔵/🔴」或「📌 批注」即可添加无侵入伴生批注——**绝对不会修改原 Markdown 文件**。
-        </div>
-      {:else}
-        {#each $currentAnnotations as ann (ann.id)}
-          <div class="note-card">
-            <div class="nc-head">
-              <span class="nc-dot {ann.color}"></span>
-              <button type="button" class="nc-jump" on:click={() => jumpToQuote(ann.quote)}>跳转原文 ↗</button>
-              <button
-                type="button"
-                class="nc-del"
-                on:click={() => void removeSidecarAnnotation($doc.path, ann.id)}
-              >×</button>
-            </div>
-            <blockquote class="nc-quote">{ann.quote}</blockquote>
-            {#if ann.note}
-              <div class="nc-body">{ann.note}</div>
-            {/if}
-          </div>
-        {/each}
-      {/if}
-    </div>
+    <AiNotesPane
+      annotations={$currentAnnotations}
+      onExport={exportNotesToTab}
+      onClear={() => void clearSidecarAnnotations($doc.path)}
+      onJumpQuote={jumpToQuote}
+      onRemove={(id) => void removeSidecarAnnotation($doc.path, id)}
+    />
   {/if}
 </aside>
 
@@ -2349,9 +3517,7 @@
     color: #fff;
     border-color: var(--accent);
   }
-  .msg-list,
-  .quiz-pane,
-  .notes-pane {
+  .msg-list {
     flex: 1;
     overflow-y: auto;
     padding: 0.6rem;
@@ -2506,109 +3672,6 @@
   .send-btn:disabled {
     opacity: 0.45;
     cursor: default;
-  }
-  .quiz-head,
-  .notes-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-  }
-  .quiz-score {
-    font-size: 12px;
-    color: var(--accent);
-    font-weight: 600;
-  }
-  .quiz-card,
-  .note-card {
-    padding: 0.6rem;
-    border-radius: 7px;
-    border: 1px solid var(--border-soft);
-    background: var(--bg-soft);
-    display: flex;
-    flex-direction: column;
-    gap: 0.4rem;
-  }
-  .q-title {
-    font-weight: 600;
-    font-size: 12.5px;
-    color: var(--fg);
-  }
-  .q-opts {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-  .q-opt {
-    text-align: left;
-    padding: 0.32rem 0.5rem;
-    border-radius: 5px;
-    border: 1px solid var(--border-soft);
-    background: var(--bg);
-    color: var(--fg-soft);
-    font-size: 12px;
-    cursor: pointer;
-  }
-  .q-opt:hover {
-    border-color: var(--accent);
-  }
-  .q-opt.correct {
-    background: rgba(26, 127, 55, 0.14);
-    border-color: #1a7f37;
-    color: var(--fg);
-  }
-  .q-opt.wrong {
-    background: rgba(207, 34, 46, 0.14);
-    border-color: var(--danger);
-  }
-  .q-exp {
-    font-size: 12px;
-    color: var(--fg-soft);
-    line-height: 1.5;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    align-items: flex-start;
-  }
-  .nc-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .nc-dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-  }
-  .nc-dot.yellow {
-    background: #facc15;
-  }
-  .nc-dot.blue {
-    background: #3b82f6;
-  }
-  .nc-dot.red {
-    background: #ef4444;
-  }
-  .nc-jump {
-    font-size: 11.5px;
-    color: var(--accent);
-    cursor: pointer;
-  }
-  .nc-del {
-    margin-left: auto;
-    color: var(--fg-muted);
-    cursor: pointer;
-  }
-  .nc-quote {
-    margin: 0;
-    padding-left: 0.5rem;
-    border-left: 2px solid var(--border);
-    color: var(--fg-soft);
-    font-size: 12px;
-  }
-  .nc-body {
-    font-size: 12px;
-    color: var(--fg);
   }
   .repo-bar {
     display: flex;
@@ -3144,5 +4207,257 @@
   .ab-name.clickable:hover {
     color: var(--accent);
     text-decoration: underline;
+  }
+  .clear-wrap {
+    position: relative;
+  }
+  .clear-menu {
+    width: 170px;
+  }
+  .thread-bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 0.5rem;
+    background: color-mix(in srgb, var(--bg-soft) 75%, var(--bg));
+    border-bottom: 1px solid var(--border-soft);
+    flex-shrink: 0;
+  }
+  .thread-scroll {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .thread-scroll::-webkit-scrollbar {
+    display: none;
+  }
+  .thread-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    max-width: 140px;
+    height: 22px;
+    padding: 0 4px 0 7px;
+    border-radius: 5px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg);
+    color: var(--fg-soft);
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+  .thread-pill.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .tp-btn {
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: inherit;
+    font-size: inherit;
+    cursor: pointer;
+    padding: 0;
+  }
+  .tp-close {
+    color: var(--fg-muted);
+    font-size: 12px;
+    line-height: 1;
+    padding: 0 2px;
+    cursor: pointer;
+  }
+  .tp-close:hover {
+    color: var(--danger);
+  }
+  .thread-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+  .ta-btn {
+    height: 22px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg);
+    color: var(--fg-soft);
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .ta-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .ta-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .edit-mode-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 0.55rem;
+    background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg));
+    border-top: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border-soft));
+    font-size: 11px;
+    color: var(--fg-soft);
+  }
+  .emb-badge {
+    color: var(--accent);
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+  .emb-sel,
+  .emb-hint {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .emb-x,
+  .emb-exit {
+    color: var(--fg-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .emb-exit:hover,
+  .emb-x:hover {
+    color: var(--accent);
+  }
+  .slash-menu {
+    margin: 0 0.55rem 2px;
+    padding: 4px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated, var(--bg));
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .slash-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 7px;
+    border-radius: 4px;
+    text-align: left;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .slash-item:hover {
+    background: var(--accent-soft);
+  }
+  .si-cmd {
+    font-family: var(--font-mono);
+    color: var(--accent);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .si-desc {
+    color: var(--fg-muted);
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chat-input.edit-active {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
+  }
+  .msg-compacted-badge {
+    margin-bottom: 4px;
+    padding: 3px 8px;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--accent-soft) 65%, var(--bg-soft));
+    border: 1px dashed color-mix(in srgb, var(--accent) 45%, var(--border));
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .compacted-prose {
+    padding: 0.45rem 0.65rem;
+    border-radius: 6px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+  }
+  .scene-bar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0.3rem 0.55rem 0.4rem;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .scene-sel {
+    height: 24px;
+    padding: 0 5px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-soft));
+    color: var(--fg);
+    font-size: 11px;
+    font-weight: 600;
+    flex-shrink: 0;
+    cursor: pointer;
+  }
+  .scene-chips {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .scene-chips::-webkit-scrollbar {
+    display: none;
+  }
+  .scene-chips .chip {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .toolbox-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 5px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+    color: var(--fg-soft);
+    font-size: 13px;
+    line-height: 1;
+    flex-shrink: 0;
+    cursor: pointer;
+  }
+  .toolbox-btn:hover,
+  .toolbox-btn.active {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .lens-wrap {
+    position: relative;
+    flex-shrink: 0;
+  }
+  .lens-menu {
+    right: 2.2rem;
+    top: calc(100% + 4px);
+    width: 160px;
+  }
+  .ma-btn.primary-chip {
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    color: var(--accent);
+    font-weight: 600;
   }
 </style>

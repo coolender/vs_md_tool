@@ -288,3 +288,34 @@ export function buildFolderGuidePrompt(
     `目录文档清单：\n${listText}\n\n断链巡检结果：\n${brokenText}`
   );
 }
+
+export function buildCompactHistoryPrompt(
+  messages: { role: string; content: string; error?: string }[],
+  focus?: string,
+): string {
+  const transcript = messages
+    .filter((m) => !m.error && m.content?.trim())
+    .map((m) => {
+      const label =
+        m.role === "user" ? "用户" : m.role === "assistant" ? "助手" : "系统";
+      const text =
+        m.content.length > 2600 ? `${m.content.slice(0, 2600)}…` : m.content;
+      return `【${label}】\n${text}`;
+    })
+    .join("\n\n---\n\n");
+
+  const focusHint = focus?.trim()
+    ? `\n\n请重点保留与「${focus.trim()}」相关的细节。`
+    : "";
+
+  return (
+    "请将以下多轮对话历史压缩为一份结构紧凑、信息无损的 Markdown 上下文摘要，以便后续对话继续高效引用。\n" +
+    "请按以下结构输出（省略寒暄与重复表述，保留精确的文件路径、符号名、章节 ID、数字结论与代码要点）：\n" +
+    "- **核心问题 / 目标**\n" +
+    "- **已确认结论与关键事实**\n" +
+    "- **涉及章节 / 源码位置**\n" +
+    "- **已执行或待跟进的修改 / 事项**" +
+    focusHint +
+    `\n\n待压缩对话：\n${transcript.slice(0, 22000)}`
+  );
+}

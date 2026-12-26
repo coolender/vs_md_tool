@@ -7,7 +7,14 @@
   import { openFile, saveFile, saveAsFile, readTextFile, isTauri, isMobile, isWindows } from "../tauri/fs.ts";
   import { pushRecent, recentFiles } from "../stores/recent.ts";
   import { settings, updateSettings } from "../stores/settings.ts";
-  import { themePrefs, updateThemePrefs } from "../stores/themePrefs.ts";
+  import {
+    themePrefs,
+    updateThemePrefs,
+    stepFontSize,
+    resetFontSize,
+    MIN_FONT_SIZE,
+    MAX_FONT_SIZE,
+  } from "../stores/themePrefs.ts";
   import { t, tr } from "../i18n/index.ts";
   import { editorHistory } from "../editor/editorState.ts";
   import { saveError } from "../stores/fileWatch.ts";
@@ -306,6 +313,31 @@
       <button class="seg {$mode === 'read' ? 'active' : ''}" on:click={() => setMode("read")} title={tr("toolbar.mode.read")}>{$t("toolbar.mode.read")}</button>
       <button class="seg {$mode === 'edit' ? 'active' : ''}" on:click={() => setMode("edit")} title={tr("toolbar.mode.edit")}>{$t("toolbar.mode.edit")}</button>
     </div>
+    <div class="segmented font-zoom">
+      <button
+        type="button"
+        class="seg zoom-btn"
+        on:click={() => stepFontSize(-1)}
+        disabled={$themePrefs.readingFontSize <= MIN_FONT_SIZE}
+        title={$t("toolbar.fontZoomOut")}
+        aria-label={$t("toolbar.fontZoomOut")}
+      >A−</button>
+      <button
+        type="button"
+        class="seg zoom-val"
+        on:click={() => resetFontSize()}
+        title={$t("toolbar.fontZoomReset")}
+        aria-label={$t("toolbar.fontZoomReset")}
+      >{$themePrefs.readingFontSize}px</button>
+      <button
+        type="button"
+        class="seg zoom-btn"
+        on:click={() => stepFontSize(1)}
+        disabled={$themePrefs.readingFontSize >= MAX_FONT_SIZE}
+        title={$t("toolbar.fontZoomIn")}
+        aria-label={$t("toolbar.fontZoomIn")}
+      >A+</button>
+    </div>
     <button class="btn icon" on:click={toggleTheme} title={tr("toolbar.toggleTheme")}>
       {$theme === "dark" ? "☀" : $theme === "light" ? "☾" : "◐"}
     </button>
@@ -395,7 +427,7 @@
       </label>
       <label class="settings-row">
         <span class="label-text">{$t("settings.fontSize")}</span>
-        <input type="number" min="12" max="24" step="1" value={$themePrefs.readingFontSize} on:change={(e) => updateThemePrefs({ readingFontSize: Math.max(12, Math.min(24, Number(e.currentTarget.value) || 16)) })} />
+        <input type="number" min={MIN_FONT_SIZE} max={MAX_FONT_SIZE} step="1" value={$themePrefs.readingFontSize} on:change={(e) => updateThemePrefs({ readingFontSize: Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, Number(e.currentTarget.value) || 16)) })} />
         <span class="hint">px</span>
       </label>
       <label class="settings-row">
@@ -611,6 +643,21 @@
     background: var(--bg);
     color: var(--fg);
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+  .font-zoom .zoom-btn {
+    padding: 0 0.45rem;
+    font-weight: 600;
+  }
+  .font-zoom .zoom-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .font-zoom .zoom-val {
+    padding: 0 0.35rem;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg-muted);
+    min-width: 34px;
   }
   .overlay {
     position: fixed;

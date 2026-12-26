@@ -43,6 +43,9 @@ const zh: Dict = {
   "toolbar.dirty": "●",
   "toolbar.undo": "撤销 (Ctrl+Z)",
   "toolbar.redo": "重做 (Ctrl+Y)",
+  "toolbar.fontZoomOut": "缩小字号 (Ctrl+- / Ctrl+滚轮下)",
+  "toolbar.fontZoomIn": "放大字号 (Ctrl++ / Ctrl+滚轮上)",
+  "toolbar.fontZoomReset": "重置字号为 16px (Ctrl+0)",
 
   // tab
   "tab.close": "关闭",
@@ -91,6 +94,11 @@ const zh: Dict = {
   "dialog.closeConfirm.save": "保存并关闭",
   "dialog.closeConfirm.dontSave": "不保存",
   "dialog.closeConfirm.cancel": "取消",
+  "dialog.closeConfirm.single": (name: unknown) =>
+    `「${name}」有未保存的修改，关闭前是否保存？`,
+  "dialog.closeConfirm.untitledBadge": "未命名",
+  "dialog.closeConfirm.discardAll": "不保存关闭",
+  "dialog.closeConfirm.saveAll": "保存并关闭",
   "dialog.closeOthers": (n: unknown) =>
     `有 ${n} 个标签未保存，确定关闭它们吗？`,
   "dialog.closeOthers.hint": "确定=丢弃修改并关闭 / 取消=保留",
@@ -219,6 +227,9 @@ const en: Dict = {
   "toolbar.dirty": "●",
   "toolbar.undo": "Undo (Ctrl+Z)",
   "toolbar.redo": "Redo (Ctrl+Y)",
+  "toolbar.fontZoomOut": "Decrease font size (Ctrl+- / Ctrl+Wheel down)",
+  "toolbar.fontZoomIn": "Increase font size (Ctrl++ / Ctrl+Wheel up)",
+  "toolbar.fontZoomReset": "Reset font size to 16px (Ctrl+0)",
 
   // tab
   "tab.close": "Close",
@@ -267,6 +278,11 @@ const en: Dict = {
   "dialog.closeConfirm.save": "Save and close",
   "dialog.closeConfirm.dontSave": "Don't save",
   "dialog.closeConfirm.cancel": "Cancel",
+  "dialog.closeConfirm.single": (name: unknown) =>
+    `"${name}" has unsaved changes. Save before closing?`,
+  "dialog.closeConfirm.untitledBadge": "Untitled",
+  "dialog.closeConfirm.discardAll": "Don't Save",
+  "dialog.closeConfirm.saveAll": "Save & Close",
   "dialog.closeOthers": (n: unknown) =>
     `${n} tab(s) have unsaved changes. Close them?`,
   "dialog.closeOthers.hint": "OK = discard changes and close / Cancel = keep",

@@ -1,15 +1,54 @@
+import { writable } from "svelte/store";
 import { isTauri } from "../tauri/fs.ts";
 import { basename } from "../utils.ts";
 import type {
+  AiChatThread,
   ChatMessage,
   DocAiSession,
   QuizQuestion,
   XRayItem,
 } from "./types.ts";
 
-const MAX_MESSAGES = 60;
+const MAX_MESSAGES = 80;
+const MAX_THREADS = 20;
 const BROWSER_PREFIX = "vsmreader.ai_hist.";
 let saveCountSincePrune = 0;
+let _threadSeq = 0;
+
+/** 每次会话/线程发生变更时递增，用于多个 AiPanel 窗口同步线程列表 */
+export const aiSessionTick = writable(0);
+
+function bumpSessionTick() {
+  aiSessionTick.update((n) => n + 1);
+}
+
+export function createEmptyThread(title?: string): AiChatThread {
+  const now = Date.now();
+  return {
+    id: `th-${now.toString(36)}-${(++_threadSeq).toString(36)}`,
+    title: title?.trim() || "新对话",
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+  };
+}
+
+export function deriveThreadTitle(
+  messages: ChatMessage[],
+  fallback = "新对话",
+): string {
+  const firstUser = messages.find(
+    (m) => m.role === "user" && typeof m.content === "string" && m.content.trim(),
+  );
+  if (!firstUser) return fallback;
+  const line = firstUser.content
+    .replace(/\r?\n/g, " ")
+    .replace(/^>\s*/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!line) return fallback;
+  return line.length > 16 ? `${line.slice(0, 16)}…` : line;
+}
 
 /** 按文档路径或未命名标签 ID 缓存（即使关闭后切标签也能无损恢复） */
 const memorySessions = new Map<string, DocAiSession>();
@@ -71,23 +110,76 @@ async function tauriHistoryPath(docPath: string, useLegacy = false): Promise<str
   return dir ? `${dir}/${useLegacy ? legacyHashPath(docPath) : hashPath(docPath)}.json` : null;
 }
 
+function sanitizeMessages(raw: unknown): ChatMessage[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((m): m is ChatMessage => {
+      if (!m || typeof m !== "object") return false;
+      const msg = m as ChatMessage;
+      const hasText = typeof msg.content === "string" && msg.content.trim().length > 0;
+      const hasErr = typeof msg.error === "string" && msg.error.trim().length > 0;
+      const hasEdit = Boolean(msg.editPlan && Array.isArray(msg.editPlan.hunks) && msg.editPlan.hunks.length > 0);
+      return hasText || hasErr || hasEdit;
+    })
+    .slice(-MAX_MESSAGES)
+    .map((m) => ({
+      ...m,
+      streaming: false,
+      ...(m.editPlan ? { editPlan: { ...m.editPlan } } : {}),
+    }));
+}
+
+function sanitizeThread(raw: Partial<AiChatThread> | null | undefined, idx: number): AiChatThread {
+  const now = Date.now();
+  const messages = sanitizeMessages(raw?.messages);
+  const rawTitle = typeof raw?.title === "string" && raw.title.trim() ? raw.title.trim() : "";
+  const title = rawTitle || deriveThreadTitle(messages, idx === 0 ? "默认对话" : `对话 ${idx + 1}`);
+  return {
+    id:
+      typeof raw?.id === "string" && raw.id.trim()
+        ? raw.id.trim()
+        : `th-legacy-${idx}-${now.toString(36)}`,
+    title,
+    createdAt: typeof raw?.createdAt === "number" ? raw.createdAt : now,
+    updatedAt: typeof raw?.updatedAt === "number" ? raw.updatedAt : now,
+    messages,
+    ...(typeof raw?.compactedSummary === "string" && raw.compactedSummary.trim()
+      ? { compactedSummary: raw.compactedSummary }
+      : {}),
+  };
+}
+
 export function sanitizeSession(
   raw: Partial<DocAiSession> | null | undefined,
 ): DocAiSession {
-  const messages: ChatMessage[] = Array.isArray(raw?.messages)
-    ? raw!.messages
-        .filter((m): m is ChatMessage => {
-          if (!m || typeof m !== "object") return false;
-          const hasText = typeof m.content === "string" && m.content.trim().length > 0;
-          const hasErr = typeof m.error === "string" && m.error.trim().length > 0;
-          return hasText || hasErr;
-        })
-        .slice(-MAX_MESSAGES)
-        .map((m) => ({
-          ...m,
-          streaming: false,
-        }))
-    : [];
+  const fallbackMessages = sanitizeMessages(raw?.messages);
+
+  let threads: AiChatThread[] = [];
+  if (Array.isArray(raw?.threads) && raw!.threads.length > 0) {
+    threads = raw!.threads
+      .filter((t): t is AiChatThread => Boolean(t && typeof t === "object"))
+      .slice(-MAX_THREADS)
+      .map((t, i) => sanitizeThread(t, i));
+  }
+  if (threads.length === 0) {
+    const now = typeof raw?.updatedAt === "number" ? raw.updatedAt : Date.now();
+    threads = [
+      {
+        id: "th-default",
+        title: deriveThreadTitle(fallbackMessages, "默认对话"),
+        createdAt: now,
+        updatedAt: now,
+        messages: fallbackMessages,
+      },
+    ];
+  }
+
+  const activeThreadId =
+    typeof raw?.activeThreadId === "string" &&
+    threads.some((t) => t.id === raw!.activeThreadId)
+      ? raw!.activeThreadId
+      : threads[0].id;
+  const activeThread = threads.find((t) => t.id === activeThreadId) ?? threads[0];
 
   const quizItems: QuizQuestion[] = Array.isArray(raw?.quizItems)
     ? raw!.quizItems.filter(
@@ -121,10 +213,12 @@ export function sanitizeSession(
     : [];
 
   return {
-    version: 1,
+    version: 2,
     docPath: typeof raw?.docPath === "string" ? raw.docPath : undefined,
     updatedAt: typeof raw?.updatedAt === "number" ? raw.updatedAt : Date.now(),
-    messages,
+    activeThreadId,
+    threads,
+    messages: activeThread.messages,
     quizItems,
     quizAnswers,
     xrayItems,
@@ -132,7 +226,11 @@ export function sanitizeSession(
 }
 
 function isSessionEmpty(s: DocAiSession): boolean {
+  const hasThreadContent = (s.threads ?? []).some(
+    (t) => t.messages.length > 0 || Boolean(t.compactedSummary?.trim()),
+  );
   return (
+    !hasThreadContent &&
     s.messages.length === 0 &&
     s.quizItems.length === 0 &&
     s.xrayItems.length === 0
@@ -189,25 +287,11 @@ export async function loadDocAiSession(
   return sanitizeSession({ docPath: docPath ?? undefined });
 }
 
-export async function saveDocAiSession(
-  tabId: string,
+async function writeSessionToStorage(
   docPath: string | null,
-  session: Omit<DocAiSession, "version" | "updatedAt">,
+  clean: DocAiSession,
   persistEnabled: boolean,
 ): Promise<void> {
-  const memKey = sessionMemoryKey(tabId, docPath);
-  const clean = sanitizeSession({
-    ...session,
-    docPath: docPath ?? undefined,
-    updatedAt: Date.now(),
-  });
-
-  if (isSessionEmpty(clean)) {
-    memorySessions.delete(memKey);
-  } else {
-    memorySessions.set(memKey, clean);
-  }
-
   if (!docPath || !persistEnabled) return;
 
   if (isTauri) {
@@ -256,6 +340,201 @@ export async function saveDocAiSession(
   }
 }
 
+export async function saveDocAiSession(
+  tabId: string,
+  docPath: string | null,
+  session: Omit<DocAiSession, "version" | "updatedAt">,
+  persistEnabled: boolean,
+): Promise<void> {
+  const memKey = sessionMemoryKey(tabId, docPath);
+  const existing = memorySessions.get(memKey);
+  const mergedInput: Partial<DocAiSession> =
+    !session.threads && existing?.threads?.length
+      ? {
+          ...existing,
+          ...session,
+          threads: existing.threads.map((t) =>
+            t.id === (session.activeThreadId ?? existing.activeThreadId)
+              ? {
+                  ...t,
+                  messages: session.messages,
+                  title:
+                    t.title === "新对话" || t.title === "默认对话"
+                      ? deriveThreadTitle(session.messages, t.title)
+                      : t.title,
+                  updatedAt: Date.now(),
+                }
+              : t,
+          ),
+        }
+      : session;
+
+  const clean = sanitizeSession({
+    ...mergedInput,
+    docPath: docPath ?? undefined,
+    updatedAt: Date.now(),
+  });
+
+  if (isSessionEmpty(clean)) {
+    memorySessions.delete(memKey);
+  } else {
+    memorySessions.set(memKey, clean);
+  }
+
+  await writeSessionToStorage(docPath, clean, persistEnabled);
+}
+
+/** 原子更新指定会话线程（不覆盖同文档的其他并发线程） */
+export async function upsertDocAiThread(
+  tabId: string,
+  docPath: string | null,
+  thread: AiChatThread,
+  extras: {
+    quizItems?: QuizQuestion[];
+    quizAnswers?: Record<number, number>;
+    xrayItems?: XRayItem[];
+    setActive?: boolean;
+  } = {},
+  persistEnabled = true,
+): Promise<DocAiSession> {
+  const memKey = sessionMemoryKey(tabId, docPath);
+  const base =
+    memorySessions.get(memKey) ??
+    (await loadDocAiSession(tabId, docPath, persistEnabled));
+  const prevThreads = base.threads ?? [createEmptyThread("默认对话")];
+  const exists = prevThreads.some((t) => t.id === thread.id);
+  const updatedThread: AiChatThread = {
+    ...thread,
+    title:
+      thread.title === "新对话" || thread.title === "默认对话"
+        ? deriveThreadTitle(thread.messages, thread.title)
+        : thread.title,
+    updatedAt: Date.now(),
+  };
+  const nextThreads = exists
+    ? prevThreads.map((t) => (t.id === thread.id ? updatedThread : t))
+    : [...prevThreads, updatedThread].slice(-MAX_THREADS);
+
+  const clean = sanitizeSession({
+    ...base,
+    docPath: docPath ?? undefined,
+    updatedAt: Date.now(),
+    threads: nextThreads,
+    activeThreadId: extras.setActive ? updatedThread.id : base.activeThreadId,
+    quizItems: extras.quizItems ?? base.quizItems,
+    quizAnswers: extras.quizAnswers ?? base.quizAnswers,
+    xrayItems: extras.xrayItems ?? base.xrayItems,
+  });
+
+  if (isSessionEmpty(clean)) memorySessions.delete(memKey);
+  else memorySessions.set(memKey, clean);
+  await writeSessionToStorage(docPath, clean, persistEnabled);
+  bumpSessionTick();
+  return clean;
+}
+
+export async function createDocAiThread(
+  tabId: string,
+  docPath: string | null,
+  title?: string,
+  persistEnabled = true,
+): Promise<{ session: DocAiSession; thread: AiChatThread }> {
+  const thread = createEmptyThread(title);
+  const session = await upsertDocAiThread(
+    tabId,
+    docPath,
+    thread,
+    { setActive: true },
+    persistEnabled,
+  );
+  return { session, thread };
+}
+
+export async function deleteDocAiThread(
+  tabId: string,
+  docPath: string | null,
+  threadId: string,
+  persistEnabled = true,
+): Promise<DocAiSession> {
+  const memKey = sessionMemoryKey(tabId, docPath);
+  const base =
+    memorySessions.get(memKey) ??
+    (await loadDocAiSession(tabId, docPath, persistEnabled));
+  let nextThreads = (base.threads ?? []).filter((t) => t.id !== threadId);
+  if (nextThreads.length === 0) {
+    nextThreads = [createEmptyThread("默认对话")];
+  }
+  const nextActiveId =
+    base.activeThreadId && nextThreads.some((t) => t.id === base.activeThreadId)
+      ? base.activeThreadId
+      : nextThreads[nextThreads.length - 1].id;
+
+  const clean = sanitizeSession({
+    ...base,
+    docPath: docPath ?? undefined,
+    updatedAt: Date.now(),
+    threads: nextThreads,
+    activeThreadId: nextActiveId,
+  });
+
+  if (isSessionEmpty(clean)) memorySessions.delete(memKey);
+  else memorySessions.set(memKey, clean);
+  await writeSessionToStorage(docPath, clean, persistEnabled);
+  bumpSessionTick();
+  return clean;
+}
+
+export async function clearDocAiThread(
+  tabId: string,
+  docPath: string | null,
+  threadId: string,
+  persistEnabled = true,
+): Promise<DocAiSession> {
+  const memKey = sessionMemoryKey(tabId, docPath);
+  const base =
+    memorySessions.get(memKey) ??
+    (await loadDocAiSession(tabId, docPath, persistEnabled));
+  const nextThreads = (base.threads ?? []).map((t) =>
+    t.id === threadId
+      ? { ...t, messages: [], compactedSummary: undefined, updatedAt: Date.now() }
+      : t,
+  );
+  const clean = sanitizeSession({
+    ...base,
+    docPath: docPath ?? undefined,
+    updatedAt: Date.now(),
+    threads: nextThreads,
+  });
+  if (isSessionEmpty(clean)) memorySessions.delete(memKey);
+  else memorySessions.set(memKey, clean);
+  await writeSessionToStorage(docPath, clean, persistEnabled);
+  bumpSessionTick();
+  return clean;
+}
+
+export async function setActiveDocAiThread(
+  tabId: string,
+  docPath: string | null,
+  threadId: string,
+  persistEnabled = true,
+): Promise<void> {
+  const memKey = sessionMemoryKey(tabId, docPath);
+  const base =
+    memorySessions.get(memKey) ??
+    (await loadDocAiSession(tabId, docPath, persistEnabled));
+  if (!(base.threads ?? []).some((t) => t.id === threadId)) return;
+  const clean = sanitizeSession({
+    ...base,
+    docPath: docPath ?? undefined,
+    activeThreadId: threadId,
+    updatedAt: Date.now(),
+  });
+  if (isSessionEmpty(clean)) memorySessions.delete(memKey);
+  else memorySessions.set(memKey, clean);
+  await writeSessionToStorage(docPath, clean, persistEnabled);
+  bumpSessionTick();
+}
+
 export async function clearDocAiSession(
   tabId: string,
   docPath: string | null,
@@ -263,7 +542,10 @@ export async function clearDocAiSession(
   const memKey = sessionMemoryKey(tabId, docPath);
   memorySessions.delete(memKey);
 
-  if (!docPath) return;
+  if (!docPath) {
+    bumpSessionTick();
+    return;
+  }
   if (isTauri) {
     const { invoke } = await import("@tauri-apps/api/core");
     for (const useLegacy of [false, true]) {
@@ -272,6 +554,7 @@ export async function clearDocAiSession(
         await invoke("delete_file", { path: file }).catch(() => false);
       }
     }
+    bumpSessionTick();
     return;
   }
   if (typeof localStorage !== "undefined") {
@@ -282,6 +565,7 @@ export async function clearDocAiSession(
       /* ignore */
     }
   }
+  bumpSessionTick();
 }
 
 export interface StorageStats {

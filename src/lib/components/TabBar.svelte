@@ -1,13 +1,24 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { tabs, activeId, switchTab, closeTab, closeOthers, closeAll, openNew, openFileInTab, reopenLastClosedTab, hasClosedTabs } from "../stores/doc.ts";
   import { recentFiles } from "../stores/recent.ts";
   import { isTauri, readTextFile } from "../tauri/fs.ts";
   import { t, tr } from "../i18n/index.ts";
 
+  let tabBarEl: HTMLElement;
   let showRecent = false;
   let ctxMenuId: string | null = null;
   let ctxMenuX = 0;
   let ctxMenuY = 0;
+
+  $: if ($activeId && tabBarEl) {
+    void tick().then(() => {
+      tabBarEl?.querySelector(".tab.active")?.scrollIntoView({
+        block: "nearest",
+        inline: "nearest",
+      });
+    });
+  }
 
   async function reopen(path: string) {
     showRecent = false;
@@ -78,7 +89,7 @@
   }}
 />
 
-<div class="tabs-bar" on:wheel={handleWheel}>
+<div class="tabs-bar" bind:this={tabBarEl} on:wheel={handleWheel}>
   {#each $tabs as tab (tab.id)}
     <button
       class="tab {tab.id === $activeId ? 'active' : ''}"
@@ -166,12 +177,12 @@
 <style>
   .tabs-bar {
     display: flex;
-    align-items: center;
-    gap: 2px;
-    height: 34px;
-    padding: 0 0.4rem;
-    background: var(--bg-soft);
-    border-bottom: 1px solid var(--border-soft);
+    align-items: stretch;
+    gap: 3px;
+    height: 36px;
+    padding: 4px 0.45rem 0;
+    background: color-mix(in srgb, var(--bg-soft) 72%, var(--border-soft));
+    border-bottom: 1px solid var(--border);
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: thin;
@@ -185,29 +196,59 @@
     border-radius: 2px;
   }
   .tab {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 26px;
-    padding: 0 0.5rem 0 0.7rem;
-    border-radius: 5px;
+    height: auto;
+    padding: 0 0.55rem 0 0.75rem;
+    border-radius: 6px 6px 0 0;
     font-size: 12.5px;
-    color: var(--fg-soft);
+    color: var(--fg-muted);
     background: transparent;
     white-space: nowrap;
     flex-shrink: 0;
     cursor: pointer;
     border: 1px solid transparent;
+    border-bottom: none;
+    transition: background 0.12s, color 0.12s;
   }
-  .tab:hover {
-    background: var(--bg);
+  .tab:not(.active):not(.new):not(.recent)::after {
+    content: "";
+    position: absolute;
+    right: -2px;
+    top: 22%;
+    bottom: 22%;
+    width: 1px;
+    background: var(--border-soft);
+    pointer-events: none;
+  }
+  .tab:not(.active):not(.new):not(.recent):hover {
+    background: color-mix(in srgb, var(--bg) 55%, transparent);
     color: var(--fg);
+  }
+  .tab:not(.active):not(.new):not(.recent):hover::after {
+    opacity: 0;
   }
   .tab.active {
-    background: var(--bg);
+    background: color-mix(in srgb, var(--accent) 8%, var(--bg));
     color: var(--fg);
-    border-color: var(--border-soft);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    font-weight: 600;
+    border-color: var(--border);
+    border-bottom: 1px solid var(--bg);
+    margin-bottom: -1px;
+    z-index: 2;
+    box-shadow: 0 -1px 5px rgba(0, 0, 0, 0.08);
+  }
+  .tab.active::before {
+    content: "";
+    position: absolute;
+    left: -1px;
+    right: -1px;
+    top: -1px;
+    height: 3px;
+    background: var(--accent);
+    border-radius: 6px 6px 0 0;
   }
   .name {
     max-width: 160px;
@@ -215,10 +256,14 @@
     text-overflow: ellipsis;
   }
   .dirty {
-    color: var(--accent);
-    font-size: 10px;
+    color: #d97706;
+    font-size: 11px;
     opacity: 0;
-    width: 8px;
+    width: 9px;
+    line-height: 1;
+  }
+  :global([data-theme="dark"]) .dirty {
+    color: #f59e0b;
   }
   .dirty.show {
     opacity: 1;
@@ -246,13 +291,23 @@
   .tab.new,
   .tab.recent {
     width: 26px;
+    height: 26px;
+    align-self: center;
     justify-content: center;
     padding: 0;
+    border-radius: 5px;
     color: var(--fg-muted);
+  }
+  .tab.new:hover,
+  .tab.recent:hover {
+    background: var(--bg);
+    color: var(--fg);
   }
   .recent-wrap {
     position: relative;
     margin-left: auto;
+    display: flex;
+    align-items: center;
   }
   .recent-menu {
     position: absolute;

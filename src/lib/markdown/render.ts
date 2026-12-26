@@ -1,6 +1,8 @@
 import { md, ensureHighlighter, setDocDir } from "./parser.ts";
 import { theme } from "../theme/theme.ts";
 import { resolveRelativeFromDir, safeDecodeURIComponent } from "../utils.ts";
+import { preprocessThinkTags, preprocessSvgBlocks } from "./richTagsPlugin.ts";
+import { sanitizeRenderedHtml } from "./htmlSanitize.ts";
 
 /**
  * 渲染流水线：
@@ -39,9 +41,9 @@ export async function resetMermaidTheme() {
   });
 }
 
-/** 同步渲染 Markdown -> HTML 字符串 */
+/** 同步渲染 Markdown -> 净化后 HTML 字符串 */
 export function renderHtml(src: string): string {
-  return md.render(src);
+  return sanitizeRenderedHtml(md.render(preprocessSvgBlocks(preprocessThinkTags(src))));
 }
 
 /** 是否 Tauri 桌面环境 */

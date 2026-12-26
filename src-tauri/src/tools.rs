@@ -545,6 +545,202 @@ pub fn launch_coding_tool(
     }
 }
 
+#[derive(Serialize, Debug, Clone)]
+pub struct GitDiffSummary {
+    pub repo_root: String,
+    pub branch: String,
+    pub working_clean: bool,
+    pub status_short: String,
+    pub diff_stat: String,
+    pub diff_patch: String,
+    pub recent_commits: String,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn run_git_capture(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(dir).args(args);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("无法执行 git 命令（请确认已安装 git）: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        return Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            format!("git 命令失败: {:?}", args)
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+pub(crate) fn is_excluded_from_git_ai(rel_path: &str) -> bool {
+    let cleaned = rel_path.trim().trim_matches('"').replace('\\', "/");
+    if cleaned.is_empty() {
+        return false;
+    }
+    let segments: Vec<&str> = cleaned.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.iter().any(|s| s.to_ascii_lowercase().starts_with(".env")) {
+        return true;
+    }
+    let file_name = segments.last().copied().unwrap_or(cleaned.as_str());
+    if crate::search::is_sensitive_file(file_name) {
+        return true;
+    }
+    let lower = file_name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "pnpm-lock.yaml"
+            | "package-lock.json"
+            | "yarn.lock"
+            | "cargo.lock"
+            | "poetry.lock"
+            | "uv.lock"
+    )
+}
+
+fn parse_diff_git_paths(header: &str) -> (String, String) {
+    let rest = header.trim_start_matches("diff --git ").trim();
+    if let Some((a, b)) = rest.split_once(" b/") {
+        let path_a = a.trim().trim_matches('"').trim_start_matches("a/").to_string();
+        let path_b = b.trim().trim_matches('"').to_string();
+        return (path_a, path_b);
+    }
+    let parts: Vec<&str> = rest.split_whitespace().collect();
+    if parts.len() >= 2 {
+        let path_a = parts[0].trim_matches('"').trim_start_matches("a/").to_string();
+        let path_b = parts[1].trim_matches('"').trim_start_matches("b/").to_string();
+        return (path_a, path_b);
+    }
+    (rest.to_string(), rest.to_string())
+}
+
+pub(crate) fn filter_safe_git_patch(raw_patch: &str, max_chars: usize) -> String {
+    let mut kept_lines: Vec<&str> = Vec::new();
+    let mut skipping_section = false;
+
+    for line in raw_patch.lines() {
+        if line.starts_with("diff --git ") {
+            let (pa, pb) = parse_diff_git_paths(line);
+            skipping_section = is_excluded_from_git_ai(&pa) || is_excluded_from_git_ai(&pb);
+            if skipping_section {
+                continue;
+            }
+        } else if skipping_section {
+            continue;
+        }
+        kept_lines.push(line);
+    }
+
+    let joined = kept_lines.join("\n").trim().to_string();
+    if joined.chars().count() <= max_chars {
+        return joined;
+    }
+    let prefix: String = joined.chars().take(max_chars).collect();
+    format!("{prefix}\n... (diff 已截断)")
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn filter_safe_git_status(raw_status: &str) -> String {
+    raw_status
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_end();
+            if trimmed.is_empty() {
+                return false;
+            }
+            let path_part = if trimmed.len() >= 4 {
+                trimmed[3..].trim()
+            } else {
+                trimmed.trim()
+            };
+            if let Some((old_p, new_p)) = path_part.split_once(" -> ") {
+                !is_excluded_from_git_ai(old_p) && !is_excluded_from_git_ai(new_p)
+            } else {
+                !is_excluded_from_git_ai(path_part)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tauri::command]
+pub fn get_git_diff_summary(
+    dir: String,
+    max_chars: Option<usize>,
+) -> Result<GitDiffSummary, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (dir, max_chars);
+        return Err("移动端不支持本地 Git 命令".to_string());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let dir_path = Path::new(&dir);
+        if !dir_path.is_dir() {
+            return Err(format!("目录不存在: {dir}"));
+        }
+        let repo_root = run_git_capture(dir_path, &["rev-parse", "--show-toplevel"])
+            .map_err(|_| "当前目录不是 Git 仓库或未安装 git".to_string())?;
+        let root_path = Path::new(&repo_root);
+        let branch = run_git_capture(root_path, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .unwrap_or_else(|_| "HEAD".to_string());
+        let raw_status = run_git_capture(root_path, &["status", "--short"]).unwrap_or_default();
+        let status_short = filter_safe_git_status(&raw_status);
+        let working_clean = status_short.trim().is_empty();
+
+        let (diff_stat, raw_patch) = if !working_clean {
+            let stat = run_git_capture(root_path, &["diff", "HEAD", "--stat"])
+                .or_else(|_| run_git_capture(root_path, &["diff", "--stat"]))
+                .unwrap_or_default();
+            let patch = run_git_capture(root_path, &["diff", "HEAD", "--unified=2"])
+                .or_else(|_| run_git_capture(root_path, &["diff", "--unified=2"]))
+                .unwrap_or_default();
+            (stat, patch)
+        } else {
+            let head_line =
+                run_git_capture(root_path, &["show", "--stat", "--oneline", "--no-patch", "HEAD"])
+                    .unwrap_or_default();
+            let commit_stat = run_git_capture(root_path, &["diff", "HEAD~1..HEAD", "--stat"])
+                .or_else(|_| run_git_capture(root_path, &["show", "--stat", "--format=", "HEAD"]))
+                .unwrap_or_default();
+            let stat = match (head_line.is_empty(), commit_stat.is_empty()) {
+                (false, false) => format!("{head_line}\n{commit_stat}"),
+                (false, true) => head_line,
+                _ => commit_stat,
+            };
+            let patch =
+                run_git_capture(root_path, &["show", "--format=medium", "--unified=2", "HEAD"])
+                    .unwrap_or_default();
+            (stat, patch)
+        };
+
+        let recent_commits =
+            run_git_capture(root_path, &["log", "-n", "5", "--oneline"]).unwrap_or_default();
+        let limit = max_chars.unwrap_or(16000).clamp(2000, 40000);
+        let diff_patch = filter_safe_git_patch(&raw_patch, limit);
+
+        Ok(GitDiffSummary {
+            repo_root,
+            branch,
+            working_clean,
+            status_short,
+            diff_stat,
+            diff_patch,
+            recent_commits,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -644,5 +840,59 @@ mod tests {
         )
         .unwrap_err();
         assert!(err_dir.contains("工作目录不存在"));
+    }
+
+    #[test]
+    fn git_ai_filter_excludes_sensitive_and_lock_files_and_truncates() {
+        assert!(is_excluded_from_git_ai(".env"));
+        assert!(is_excluded_from_git_ai("config/.env.production"));
+        assert!(is_excluded_from_git_ai("secrets.yaml"));
+        assert!(is_excluded_from_git_ai("pnpm-lock.yaml"));
+        assert!(is_excluded_from_git_ai("src-tauri/Cargo.lock"));
+        assert!(!is_excluded_from_git_ai("src/lib/ai/store.ts"));
+        assert!(!is_excluded_from_git_ai("src-tauri/src/tools.rs"));
+
+        let raw = "\
+commit abc123
+Author: dev
+
+diff --git a/src/app.ts b/src/app.ts
+index 111..222 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -1 +1 @@
+-old
++new
+diff --git a/.env b/.env
+--- a/.env
++++ b/.env
++SECRET_KEY=supersecret
+diff --git a/config/secrets.yaml b/config/secrets.yaml
+--- a/config/secrets.yaml
++++ b/config/secrets.yaml
++token: topsecret
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
++huge lockfile change
+diff --git a/src-tauri/Cargo.lock b/src-tauri/Cargo.lock
+--- a/src-tauri/Cargo.lock
++++ b/src-tauri/Cargo.lock
++version = 2
+diff --git a/src-tauri/src/tools.rs b/src-tauri/src/tools.rs
+--- a/src-tauri/src/tools.rs
++++ b/src-tauri/src/tools.rs
++pub fn ok() {}
+";
+        let filtered = filter_safe_git_patch(raw, 4000);
+        assert!(filtered.contains("src/app.ts"));
+        assert!(filtered.contains("src-tauri/src/tools.rs"));
+        assert!(!filtered.contains("supersecret"));
+        assert!(!filtered.contains("topsecret"));
+        assert!(!filtered.contains("huge lockfile change"));
+        assert!(!filtered.contains("Cargo.lock"));
+
+        let truncated = filter_safe_git_patch(&"x".repeat(200), 50);
+        assert!(truncated.ends_with("... (diff 已截断)"));
     }
 }

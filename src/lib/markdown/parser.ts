@@ -7,6 +7,7 @@ import { theme } from "../theme/theme.ts";
 import { markPlugin } from "./markPlugin.ts";
 import { calloutAndFrontmatterPlugin } from "./calloutPlugin.ts";
 import { wikiLinkPlugin } from "./wikiLinkPlugin.ts";
+import { richTagsPlugin } from "./richTagsPlugin.ts";
 
 /**
  * Markdown 解析器（单例）。
@@ -122,7 +123,7 @@ function escapeAttr(s: string): string {
 }
 
 const md: MarkdownIt = MarkdownIt({
-  html: false, // 禁用原始 HTML（安全 + 简单）
+  html: true, // 允许受控安全 HTML 标签，渲染输出经 htmlSanitize.ts 严格净化防 XSS
   linkify: true,
   breaks: false,
   typographer: true,
@@ -151,6 +152,9 @@ md.use(calloutAndFrontmatterPlugin);
 
 // 双向链接 [[文档名]] / [[文档名|别名]]
 md.use(wikiLinkPlugin);
+
+// 丰富标签可视化（:::tip / :::details 容器、脚注 [^1]）
+md.use(richTagsPlugin);
 
 // 为块级元素注入源码行号 data-line（供分栏按行锚点同步与任务列表回写）
 const LINE_TOKEN_TYPES = new Set([

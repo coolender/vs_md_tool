@@ -3,18 +3,36 @@ import type StateBlock from "markdown-it/lib/rules_block/state_block.mjs";
 import type StateCore from "markdown-it/lib/rules_core/state_core.mjs";
 import type Token from "markdown-it/lib/token.mjs";
 
-type CalloutKind = "note" | "tip" | "important" | "warning" | "caution";
+type CalloutGroup = "note" | "tip" | "important" | "warning" | "caution" | "quote";
 
-const CALLOUT_META: Record<CalloutKind, { icon: string; label: string }> = {
-  note: { icon: "ℹ", label: "Note" },
-  tip: { icon: "💡", label: "Tip" },
-  important: { icon: "❗", label: "Important" },
-  warning: { icon: "⚠", label: "Warning" },
-  caution: { icon: "🔥", label: "Caution" },
+const CALLOUT_TYPE_META: Record<string, { group: CalloutGroup; icon: string; label: string }> = {
+  note: { group: "note", icon: "ℹ", label: "Note" },
+  info: { group: "note", icon: "ℹ", label: "Info" },
+  abstract: { group: "note", icon: "📋", label: "Abstract" },
+  summary: { group: "note", icon: "📋", label: "Summary" },
+  tldr: { group: "note", icon: "📋", label: "TL;DR" },
+  todo: { group: "note", icon: "☑", label: "Todo" },
+  tip: { group: "tip", icon: "💡", label: "Tip" },
+  hint: { group: "tip", icon: "💡", label: "Hint" },
+  success: { group: "tip", icon: "✅", label: "Success" },
+  check: { group: "tip", icon: "✅", label: "Check" },
+  done: { group: "tip", icon: "✅", label: "Done" },
+  important: { group: "important", icon: "❗", label: "Important" },
+  example: { group: "important", icon: "📌", label: "Example" },
+  question: { group: "warning", icon: "❓", label: "Question" },
+  help: { group: "warning", icon: "❓", label: "Help" },
+  faq: { group: "warning", icon: "❓", label: "FAQ" },
+  warning: { group: "warning", icon: "⚠", label: "Warning" },
+  attention: { group: "warning", icon: "⚠", label: "Attention" },
+  caution: { group: "caution", icon: "🔥", label: "Caution" },
+  danger: { group: "caution", icon: "🔥", label: "Danger" },
+  failure: { group: "caution", icon: "✖", label: "Failure" },
+  bug: { group: "caution", icon: "🐛", label: "Bug" },
+  quote: { group: "quote", icon: "❝", label: "Quote" },
 };
 
 const CALLOUT_HEAD_RE =
-  /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+([^\n]*))?(?:\n|$)/i;
+  /^\[!(NOTE|INFO|TIP|HINT|IMPORTANT|SUCCESS|CHECK|DONE|QUESTION|HELP|FAQ|WARNING|ATTENTION|CAUTION|DANGER|FAILURE|BUG|EXAMPLE|QUOTE|ABSTRACT|SUMMARY|TLDR|TODO)\]([+-])?(?:[ \t]+([^\n]*))?(?:\n|$)/i;
 const FRONTMATTER_KV_RE = /^[A-Za-z0-9_\-\u4e00-\u9fa5]+\s*:/;
 
 function escapeHtml(s: string): string {
@@ -131,19 +149,47 @@ function transformCallouts(state: StateCore): boolean {
     const match = CALLOUT_HEAD_RE.exec(inline.content);
     if (!match) continue;
 
-    const kind = match[1].toLowerCase() as CalloutKind;
-    const customTitle = (match[2] ?? "").trim();
+    const rawType = match[1].toLowerCase();
+    const foldMarker = match[2] ?? "";
+    const customTitle = (match[3] ?? "").trim();
+    const meta = CALLOUT_TYPE_META[rawType] ?? CALLOUT_TYPE_META.note;
+    const isFoldable = foldMarker === "+" || foldMarker === "-";
 
     const existingClass = openBq.attrGet("class");
+    const calloutCls = isFoldable
+      ? `callout callout-${meta.group} callout-foldable`
+      : `callout callout-${meta.group}`;
     openBq.attrSet(
       "class",
-      existingClass
-        ? `${existingClass} callout callout-${kind}`
-        : `callout callout-${kind}`,
+      existingClass ? `${existingClass} ${calloutCls}` : calloutCls,
     );
 
-    const titleToken = new state.Token("callout_title", "div", 0);
-    titleToken.meta = { kind, title: customTitle || CALLOUT_META[kind].label };
+    if (isFoldable) {
+      openBq.tag = "details";
+      if (foldMarker === "+") {
+        openBq.attrSet("open", "");
+      }
+      // 查找对应的 blockquote_close 并同步改为 details
+      let depth = 1;
+      for (let j = i + 1; j < tokens.length; j++) {
+        if (tokens[j].type === "blockquote_open") depth++;
+        else if (tokens[j].type === "blockquote_close") {
+          depth--;
+          if (depth === 0) {
+            tokens[j].tag = "details";
+            break;
+          }
+        }
+      }
+    }
+
+    const titleToken = new state.Token("callout_title", isFoldable ? "summary" : "div", 0);
+    titleToken.meta = {
+      group: meta.group,
+      icon: meta.icon,
+      title: customTitle || meta.label,
+      foldable: isFoldable,
+    };
 
     stripCalloutPrefix(inline, match[0].length);
     const isEmptyAfter =
@@ -195,8 +241,14 @@ export function calloutAndFrontmatterPlugin(md: MarkdownIt): void {
   md.core.ruler.push("callout", transformCallouts);
 
   md.renderer.rules.callout_title = (tokens, idx) => {
-    const meta = tokens[idx].meta as { kind: CalloutKind; title: string };
-    const icon = CALLOUT_META[meta.kind]?.icon ?? "ℹ";
-    return `<div class="callout-title"><span class="callout-icon">${icon}</span><span>${escapeHtml(meta.title)}</span></div>\n`;
+    const meta = tokens[idx].meta as {
+      group: CalloutGroup;
+      icon: string;
+      title: string;
+      foldable?: boolean;
+    };
+    const tag = meta.foldable ? "summary" : "div";
+    const icon = meta.icon ?? "ℹ";
+    return `<${tag} class="callout-title"><span class="callout-icon">${icon}</span><span>${escapeHtml(meta.title)}</span></${tag}>\n`;
   };
 }

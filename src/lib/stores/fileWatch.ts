@@ -159,7 +159,7 @@ export function scheduleAutoSave(tabId: string) {
           // 仅当内容未再变化时才清脏标，避免覆盖正在输入的新改动
           const now = getTab(tabId);
           if (now && now.content === cur.content) {
-            markSaved(saved);
+            markSaved(saved, tabId);
             pushRecent(saved);
             mtimeCache.set(saved, await getFileMtime(saved) ?? Date.now());
           }

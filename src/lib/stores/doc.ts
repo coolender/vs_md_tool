@@ -6,7 +6,9 @@ import { clearActiveHeading } from "./outline.ts";
 import { pruneNavTab } from "./navHistory.ts";
 import { cancelAutoSave, recordSave } from "./fileWatch.ts";
 import { deleteDraft, type Draft } from "./drafts.ts";
-import { readTextFile } from "../tauri/fs.ts";
+import { readTextFile, saveFile, isTauri } from "../tauri/fs.ts";
+import { pushRecent } from "./recent.ts";
+import { requestUnsavedConfirm } from "./closeConfirm.ts";
 
 /**
  * 多标签文档模型。每个标签独立持有 path / content / dirty，
@@ -111,9 +113,9 @@ export function setContent(content: string) {
   );
 }
 
-/** 标记活动标签已保存到 path */
-export function markSaved(path: string) {
-  const id = get(activeId);
+/** 标记指定（默认活动）标签已保存到 path */
+export function markSaved(path: string, tabId?: string) {
+  const id = tabId ?? get(activeId);
   const name = path.split(/[\\/]/).pop() ?? path;
   const list = get(tabs);
   const tab = list.find((t) => t.id === id);
@@ -128,6 +130,29 @@ export function markSaved(path: string) {
   );
   // 记录保存时刻，使自动保存计时以此次手动保存为起点
   recordSave(id);
+}
+
+/** 保存一组未保存标签（未命名标签在桌面端会弹出另存为对话框）。
+ *  返回 true 表示全部保存成功，false 表示用户取消或保存失败。 */
+export async function saveDirtyTabs(dirty: Tab[]): Promise<boolean> {
+  for (const t of dirty) {
+    try {
+      const saved = await saveFile(t.path, t.content);
+      if (isTauri && !saved) {
+        return false;
+      }
+      if (saved) {
+        markSaved(saved, t.id);
+        pushRecent(saved);
+      } else {
+        markSaved(t.path ?? t.name, t.id);
+      }
+    } catch (e) {
+      alert(tr("dialog.saveFailed") + String(e));
+      return false;
+    }
+  }
+  return true;
 }
 
 /** 用磁盘上重新读取的内容覆盖指定标签（外部变动重载） */
@@ -198,10 +223,16 @@ export async function closeTab(id: string): Promise<boolean> {
   if (idx < 0) return true;
   const tab = list[idx];
   if (tab.dirty) {
-    const ok = window.confirm(
-      `${tr("dialog.unsavedClose")}\n\n${tr("dialog.unsavedClose.hint")}`,
-    );
-    if (!ok) return false;
+    const choice = await requestUnsavedConfirm({
+      title: tr("dialog.closeConfirm.title"),
+      subtitle: tr("dialog.closeConfirm.single", tab.name),
+      tabs: [{ id: tab.id, name: tab.name, path: tab.path }],
+    });
+    if (choice === "cancel") return false;
+    if (choice === "save") {
+      const ok = await saveDirtyTabs([tab]);
+      if (!ok) return false;
+    }
   }
   // 记录到最近关闭栈（空白无内容页除外）
   pushClosedTab(tab);
@@ -235,12 +266,18 @@ export async function closeOthers(id: string): Promise<void> {
   const keep = list.find((t) => t.id === id);
   if (!keep) return;
   const others = list.filter((t) => t.id !== id);
-  const dirtyCount = others.filter((t) => t.dirty).length;
-  if (dirtyCount > 0) {
-    const ok = window.confirm(
-      `${tr("dialog.closeOthers", dirtyCount)}\n\n${tr("dialog.closeOthers.hint")}`,
-    );
-    if (!ok) return;
+  const dirtyList = others.filter((t) => t.dirty);
+  if (dirtyList.length > 0) {
+    const choice = await requestUnsavedConfirm({
+      title: tr("dialog.closeConfirm.title"),
+      subtitle: tr("dialog.closeConfirm.message", dirtyList.length),
+      tabs: dirtyList.map((t) => ({ id: t.id, name: t.name, path: t.path })),
+    });
+    if (choice === "cancel") return;
+    if (choice === "save") {
+      const ok = await saveDirtyTabs(dirtyList);
+      if (!ok) return;
+    }
   }
   // 清理被关标签的状态/模式/大纲焦点/导航历史/定时器/草稿
   for (const t of others) {
@@ -259,12 +296,18 @@ export async function closeOthers(id: string): Promise<void> {
 /** 关闭所有标签并新建一个空白标签。有未保存修改时统一确认一次。 */
 export async function closeAll(): Promise<void> {
   const list = get(tabs);
-  const dirtyCount = list.filter((t) => t.dirty).length;
-  if (dirtyCount > 0) {
-    const ok = window.confirm(
-      `${tr("dialog.closeAll", dirtyCount)}\n\n${tr("dialog.closeAll.hint")}`,
-    );
-    if (!ok) return;
+  const dirtyList = list.filter((t) => t.dirty);
+  if (dirtyList.length > 0) {
+    const choice = await requestUnsavedConfirm({
+      title: tr("dialog.closeConfirm.title"),
+      subtitle: tr("dialog.closeConfirm.message", dirtyList.length),
+      tabs: dirtyList.map((t) => ({ id: t.id, name: t.name, path: t.path })),
+    });
+    if (choice === "cancel") return;
+    if (choice === "save") {
+      const ok = await saveDirtyTabs(dirtyList);
+      if (!ok) return;
+    }
   }
   // 清理所有标签的状态/模式/大纲焦点/导航历史/定时器/草稿
   for (const t of list) {

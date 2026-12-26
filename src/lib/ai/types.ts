@@ -1,3 +1,6 @@
+import type { DocEditHunk, DocEditPlan } from "./docEdit.ts";
+export type { DocEditHunk, DocEditPlan };
+
 export type AiProtocol = "openai" | "anthropic" | "openai-responses";
 export type AiAuthMode = "auto" | "bearer" | "x-api-key";
 export type CcLiveSource = "" | "claude" | "codex";
@@ -58,6 +61,8 @@ export interface CustomPrompt {
 }
 
 export type AiScopeMode = "single" | "tabs" | "folder";
+export type AiSceneId = "auto" | "read" | "write" | "dev" | "custom";
+export type ResolvedAiScene = "read" | "write" | "dev";
 export type ComposerDockMode = "bottom" | "top" | "float";
 export type AiPanelMode = "docked" | "floating";
 
@@ -104,6 +109,10 @@ export interface AiConfig {
   recentLinkedDirs?: string[];
   /** 记住上次选择的文档上下文范围 */
   defaultScopeMode?: AiScopeMode;
+  /** AI 工作台场景视角（auto / read / write / dev / custom） */
+  activeScene?: AiSceneId;
+  /** 自定义场景下钉选的快捷技能 ID 列表 */
+  pinnedSkills?: string[];
   /** 启动外部编程工具时是否默认使用只读分析模式（防误改/误删源码） */
   codingToolReadOnly?: boolean;
 }
@@ -132,7 +141,31 @@ export interface ChatMessage {
   mindmapLinks?: MindmapNodeLink[];
   sources?: string[];
   meta?: AiResponseMeta;
+  editPlan?: DocEditPlan;
+  isCompacted?: boolean;
   createdAt: number;
+}
+
+export interface AiChatThread {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  messages: ChatMessage[];
+  compactedSummary?: string;
+}
+
+export interface AiFloatingWindow {
+  windowId: string;
+  title: string;
+  threadId: string | null;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  maximized: boolean;
+  preMaxRect?: FloatingPanelRect | null;
+  zIndex: number;
 }
 
 export type XRayCategory = "conclusion" | "definition" | "pitfall";
@@ -176,6 +209,12 @@ export interface DiffProposal {
 export interface AiActionDispatch {
   action:
     | "ask"
+    | "editDoc"
+    | "svgChart"
+    | "docAudit"
+    | "codeAgent"
+    | "gitSync"
+    | "wikiLinker"
     | "explain"
     | "translate"
     | "diagram"
@@ -191,9 +230,11 @@ export interface AiActionDispatch {
 }
 
 export interface DocAiSession {
-  version: 1;
+  version: 1 | 2;
   docPath?: string;
   updatedAt: number;
+  activeThreadId?: string;
+  threads?: AiChatThread[];
   messages: ChatMessage[];
   quizItems: QuizQuestion[];
   quizAnswers: Record<number, number>;

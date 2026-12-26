@@ -25,6 +25,7 @@
   import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
   import { tags } from "@lezer/highlight";
   import { resolvedTheme } from "../theme/theme.ts";
+  import { themePrefs } from "../stores/themePrefs.ts";
   import { markdownEnhancements } from "./markdownEnhance.ts";
   import { dragDropEnhancements } from "./dragDrop.ts";
   import { ghostTextExtension } from "../ai/ghostText.ts";
@@ -170,13 +171,41 @@
     view.focus();
   }
 
+  /** 在外部应用 AI 编辑结果（计算最小公共前后缀diff，保留 Ctrl+Z 撤销栈） */
+  export function applyContentEdit(newContent: string): boolean {
+    if (!view) return false;
+    const oldContent = view.state.doc.toString();
+    if (oldContent === newContent) return true;
+    let start = 0;
+    const minLen = Math.min(oldContent.length, newContent.length);
+    while (start < minLen && oldContent.charCodeAt(start) === newContent.charCodeAt(start)) {
+      start++;
+    }
+    let oldEnd = oldContent.length;
+    let newEnd = newContent.length;
+    while (
+      oldEnd > start &&
+      newEnd > start &&
+      oldContent.charCodeAt(oldEnd - 1) === newContent.charCodeAt(newEnd - 1)
+    ) {
+      oldEnd--;
+      newEnd--;
+    }
+    const insert = newContent.slice(start, newEnd);
+    view.dispatch({
+      changes: { from: start, to: oldEnd, insert },
+      scrollIntoView: true,
+    });
+    return true;
+  }
+
   /** 触发编辑器内联 AI 改写/生成（显示红绿 Diff 确认条） */
   export function triggerInlineAi(instruction: string, label?: string) {
     if (!view) return;
     startInlineAiRewrite(view, instruction, undefined, label);
   }
 
-  /** 智能粘贴 (Ctrl+Shift+V)：剪贴板截图转公式/表格/流程图，或杂乱文本转规整 Markdown */
+  /** 触发智能粘贴 (Ctrl+Shift+V)：剪贴板截图转公式/表格/流程图，或杂乱文本转规整 Markdown */
   export async function triggerSmartPaste() {
     if (!view) return;
     const cfg = get(aiConfig);
@@ -342,6 +371,7 @@
 
   const syntaxThemeComp = new Compartment();
   let lastSyntaxTheme = $resolvedTheme;
+  let lastFontSize = $themePrefs.readingFontSize;
 
   function currentMdStyle() {
     return $resolvedTheme === "dark" ? darkStyle : lightStyle;
@@ -568,6 +598,12 @@
     view.dispatch({
       effects: syntaxThemeComp.reconfigure(syntaxHighlighting(currentMdStyle())),
     });
+  }
+
+  // 字号缩放时通知 CodeMirror 重新测量行高与行号槽
+  $: if (view && $themePrefs.readingFontSize !== lastFontSize) {
+    lastFontSize = $themePrefs.readingFontSize;
+    requestAnimationFrame(() => view?.requestMeasure());
   }
 
   // 模式切换到编辑/分栏时，按编辑器滚动位置定位大纲高亮

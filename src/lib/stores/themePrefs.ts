@@ -3,8 +3,12 @@
  * 用户可注入自定义 CSS 覆盖阅读区样式（字体、行宽、配色等）。
  * 持久化到 settings.json。
  */
-import { writable } from "svelte/store";
+import { writable, get } from "svelte/store";
 import { isTauri } from "../tauri/fs.ts";
+
+export const MIN_FONT_SIZE = 10;
+export const MAX_FONT_SIZE = 36;
+export const DEFAULT_FONT_SIZE = 16;
 
 export interface ThemePrefs {
   /** 阅读区字体栈（空=用默认） */
@@ -101,6 +105,20 @@ export function updateThemePrefs(patch: Partial<ThemePrefs>) {
   });
 }
 
+export function stepFontSize(delta: number): number {
+  const cur = get(themePrefs).readingFontSize;
+  const next = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, Math.round(cur + delta)));
+  if (next !== cur) {
+    updateThemePrefs({ readingFontSize: next });
+  }
+  return next;
+}
+
+export function resetFontSize(): number {
+  updateThemePrefs({ readingFontSize: DEFAULT_FONT_SIZE });
+  return DEFAULT_FONT_SIZE;
+}
+
 /** 把自定义 CSS 注入到 <head> 的 <style id="user-prefs"> */
 export function applyThemePrefs(s: ThemePrefs) {
   if (typeof document === "undefined") return;
@@ -116,6 +134,7 @@ export function applyThemePrefs(s: ThemePrefs) {
   el.textContent = `
 :root{
   --reading-font-size: ${s.readingFontSize}px;
+  --editor-font-size: ${Math.max(MIN_FONT_SIZE, s.readingFontSize - 2)}px;
   --reading-line-height: ${s.readingLineHeight};
   --reading-max-width: ${s.readingMaxWidth}px;
   ${fontCss}

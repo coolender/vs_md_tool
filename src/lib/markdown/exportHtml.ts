@@ -117,6 +117,25 @@ body{margin:0;background:var(--reading-bg);color:var(--reading-fg);font-family:-
 .prose blockquote.callout.callout-important{--callout-color:#8250df;--callout-bg:rgba(130,80,223,.08);}
 .prose blockquote.callout.callout-warning{--callout-color:#9a6700;--callout-bg:rgba(154,103,0,.1);}
 .prose blockquote.callout.callout-caution{--callout-color:#cf222e;--callout-bg:rgba(207,34,46,.08);}
+.prose details.callout,.prose details:not(.frontmatter){margin:0 0 1em;padding:.55rem .9rem;border:1px solid var(--border);border-radius:8px;background:var(--code-bg);}
+.prose details.callout{border:none;border-left:4px solid var(--callout-color,var(--accent));background:var(--callout-bg,rgba(127,127,127,.08));border-radius:4px;}
+.prose details>summary{cursor:pointer;font-weight:600;}
+.prose details.vsm-think-block{border-style:dashed;font-size:.93em;}
+.prose .vsm-container{margin:0 0 1em;padding:.7rem 1rem;border-radius:4px;border-left:4px solid var(--callout-color,var(--accent));background:var(--callout-bg,rgba(127,127,127,.08));}
+.prose .vsm-container-title{display:flex;align-items:center;gap:6px;font-weight:600;margin-bottom:.35em;color:var(--callout-color,var(--accent));}
+.prose .vsm-container-note{--callout-color:#0969da;--callout-bg:rgba(9,105,218,.08);}
+.prose .vsm-container-tip{--callout-color:#1a7f37;--callout-bg:rgba(26,127,55,.08);}
+.prose .vsm-container-important{--callout-color:#8250df;--callout-bg:rgba(130,80,223,.08);}
+.prose .vsm-container-warning{--callout-color:#9a6700;--callout-bg:rgba(154,103,0,.1);}
+.prose .vsm-container-caution{--callout-color:#cf222e;--callout-bg:rgba(207,34,46,.08);}
+.prose kbd{display:inline-block;padding:.12em .42em;font-family:var(--font-mono,monospace);font-size:.8em;border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;background:var(--code-bg);}
+.prose abbr[title]{text-decoration:underline dotted;cursor:help;}
+.prose figure{margin:1em 0;text-align:center;}
+.prose figcaption{margin-top:.35em;font-size:.86em;opacity:.75;}
+.prose .footnotes{margin-top:2em;font-size:.88em;opacity:.85;}
+.prose .footnotes-sep{border:none;border-top:1px dashed var(--border);}
+.prose .vsm-svg-figure{margin:0 0 1em;display:flex;justify-content:center;overflow-x:auto;}
+.prose .vsm-svg-figure svg{max-width:100%;height:auto;border-radius:8px;}
 .prose .mermaid{text-align:center;margin:0 0 1em;}
 .prose .mermaid svg{max-width:100%;height:auto;}
 ${collectKatexCss()}`;

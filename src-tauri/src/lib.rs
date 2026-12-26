@@ -94,6 +94,7 @@ pub fn run() {
             search::find_backlinks,
             tools::detect_coding_tools,
             tools::launch_coding_tool,
+            tools::get_git_diff_summary,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -4,8 +4,10 @@ import { PROVIDER_PRESETS } from "./presets.ts";
 import type {
   AiActionDispatch,
   AiConfig,
+  AiFloatingWindow,
   AiPanelMode,
   AiProfile,
+  AiSceneId,
   AiScopeMode,
   AiShortcuts,
   ChatMessage,
@@ -67,6 +69,8 @@ const DEFAULTS: AiConfig = {
   linkedRepos: {},
   recentLinkedDirs: [],
   defaultScopeMode: "single",
+  activeScene: "auto",
+  pinnedSkills: ["summary", "editDoc", "svgChart", "codeAgent"],
   codingToolReadOnly: true,
 };
 
@@ -120,6 +124,16 @@ function mergeConfig(raw: Partial<AiConfig> | null | undefined): AiConfig {
       raw?.defaultScopeMode === "tabs" || raw?.defaultScopeMode === "folder"
         ? raw.defaultScopeMode
         : ("single" satisfies AiScopeMode),
+    activeScene:
+      raw?.activeScene === "read" ||
+      raw?.activeScene === "write" ||
+      raw?.activeScene === "dev" ||
+      raw?.activeScene === "custom"
+        ? raw.activeScene
+        : ("auto" satisfies AiSceneId),
+    pinnedSkills: Array.isArray(raw?.pinnedSkills)
+      ? raw!.pinnedSkills.filter((x): x is string => typeof x === "string" && x.trim().length > 0).slice(0, 8)
+      : [...(DEFAULTS.pinnedSkills ?? [])],
     panelMode:
       raw?.panelMode === "floating"
         ? "floating"
@@ -212,6 +226,7 @@ export async function loadAiConfig(): Promise<void> {
     syncDomFlag(cfg.enabled);
     if (!cfg.enabled) {
       aiPanelOpen.set(false);
+      aiFloatingWindows.set([]);
       activeXRay.set([]);
       pendingDiff.set(null);
     }
@@ -230,6 +245,16 @@ export function updateAiConfig(patch: Partial<AiConfig>): void {
   aiConfig.update((c) => mergeConfig({ ...c, ...normalized }));
 }
 
+export function togglePinnedSkill(skillId: string): void {
+  aiConfig.update((c) => {
+    const cur = Array.isArray(c.pinnedSkills) ? c.pinnedSkills : [];
+    const next = cur.includes(skillId)
+      ? cur.filter((id) => id !== skillId)
+      : [...cur, skillId].slice(0, 8);
+    return mergeConfig({ ...c, pinnedSkills: next });
+  });
+}
+
 export function getActiveProfile(cfg: AiConfig = get(aiConfig)): AiProfile {
   return (
     cfg.profiles.find((p) => p.id === cfg.activeProfileId) ?? cfg.profiles[0]
@@ -238,6 +263,91 @@ export function getActiveProfile(cfg: AiConfig = get(aiConfig)): AiProfile {
 
 /** 右侧 AI 抽屉显隐（默认关闭） */
 export const aiPanelOpen = writable(false);
+
+/** 多窗口：额外拆出的独立悬浮 AI 对话窗 */
+export const aiFloatingWindows = writable<AiFloatingWindow[]>([]);
+
+let _aiWinSeq = 0;
+let _aiWinZ = 1;
+const MAX_EXTRA_AI_WINDOWS = 6;
+
+function normalizeWindowZs(list: AiFloatingWindow[]): AiFloatingWindow[] {
+  if (_aiWinZ < 35) return list;
+  const sorted = [...list].sort((a, b) => a.zIndex - b.zIndex);
+  const rankMap = new Map<string, number>();
+  sorted.forEach((w, idx) => rankMap.set(w.windowId, idx + 1));
+  _aiWinZ = sorted.length + 1;
+  return list.map((w) => ({ ...w, zIndex: rankMap.get(w.windowId) ?? 1 }));
+}
+
+export function spawnAiFloatingWindow(opts?: {
+  threadId?: string | null;
+  title?: string;
+}): AiFloatingWindow {
+  const existing = get(aiFloatingWindows);
+  if (existing.length >= MAX_EXTRA_AI_WINDOWS) {
+    const oldest = existing[0];
+    bringAiWindowToFront(oldest.windowId);
+    return oldest;
+  }
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const width = Math.min(500, Math.max(360, Math.round(vw * 0.36)));
+  const height = Math.min(620, Math.max(400, Math.round(vh * 0.68)));
+  const offset = existing.length * 28;
+  const x = Math.max(16, Math.min(vw - width - 16, vw - width - 64 - offset));
+  const y = Math.max(56, Math.min(vh - height - 24, 80 + offset));
+  const win: AiFloatingWindow = {
+    windowId: `aiwin-${Date.now().toString(36)}-${(++_aiWinSeq).toString(36)}`,
+    title: opts?.title?.trim() || `AI 对话窗 #${_aiWinSeq}`,
+    threadId: opts?.threadId ?? null,
+    x,
+    y,
+    width,
+    height,
+    maximized: false,
+    preMaxRect: null,
+    zIndex: ++_aiWinZ,
+  };
+  aiFloatingWindows.update((list) => normalizeWindowZs([...list, win]));
+  return win;
+}
+
+export function bringAiWindowToFront(windowId: string): void {
+  aiFloatingWindows.update((list) =>
+    normalizeWindowZs(
+      list.map((w) => (w.windowId === windowId ? { ...w, zIndex: ++_aiWinZ } : w)),
+    ),
+  );
+}
+
+export function updateAiFloatingWindow(
+  windowId: string,
+  patch: Partial<AiFloatingWindow>,
+): void {
+  aiFloatingWindows.update((list) =>
+    list.map((w) => (w.windowId === windowId ? { ...w, ...patch } : w)),
+  );
+}
+
+export function closeAiFloatingWindow(windowId: string): void {
+  aiFloatingWindows.update((list) => list.filter((w) => w.windowId !== windowId));
+}
+
+export function clampAllAiFloatingWindows(): void {
+  if (typeof window === "undefined") return;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  aiFloatingWindows.update((list) =>
+    list.map((w) => {
+      const width = Math.max(340, Math.min(vw - 24, w.width));
+      const height = Math.max(320, Math.min(vh - 48, w.height));
+      const x = Math.max(8, Math.min(vw - Math.min(width, 200), w.x));
+      const y = Math.max(8, Math.min(vh - 80, w.y));
+      return { ...w, x, y, width, height };
+    }),
+  );
+}
 
 /** 三色 X 光导读高亮结果 */
 export const activeXRay = writable<XRayItem[]>([]);
