@@ -29,6 +29,107 @@ fn is_portable(_app: &tauri::App) -> bool {
     false
 }
 
+#[cfg(windows)]
+mod win_focus {
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn IsIconic(hwnd: isize) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+        fn BringWindowToTop(hwnd: isize) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn GetForegroundWindow() -> isize;
+        fn GetWindowThreadProcessId(hwnd: isize, lpdw_process_id: *mut u32) -> u32;
+        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: i32) -> i32;
+        fn SetActiveWindow(hwnd: isize) -> isize;
+        fn SetFocus(hwnd: isize) -> isize;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    pub fn is_window_foreground(hwnd_raw: isize) -> bool {
+        if hwnd_raw == 0 {
+            return false;
+        }
+        unsafe { GetForegroundWindow() == hwnd_raw }
+    }
+
+    /// 同步恢复最小化/隐藏窗口并请求 Windows 前台激活，必要时通过 AttachThreadInput 兜底。
+    pub fn force_foreground_windows(hwnd_raw: isize) -> bool {
+        if hwnd_raw == 0 {
+            return false;
+        }
+        unsafe {
+            if IsIconic(hwnd_raw) != 0 {
+                let _ = ShowWindow(hwnd_raw, SW_RESTORE);
+            } else if IsWindowVisible(hwnd_raw) == 0 {
+                let _ = ShowWindow(hwnd_raw, SW_SHOW);
+            }
+
+            let _ = BringWindowToTop(hwnd_raw);
+            let _ = SetForegroundWindow(hwnd_raw);
+
+            if GetForegroundWindow() == hwnd_raw {
+                return true;
+            }
+
+            let fg_hwnd = GetForegroundWindow();
+            let fg_tid = if fg_hwnd != 0 {
+                GetWindowThreadProcessId(fg_hwnd, std::ptr::null_mut())
+            } else {
+                0
+            };
+            let cur_tid = GetCurrentThreadId();
+            let attached = if fg_tid != 0 && fg_tid != cur_tid {
+                AttachThreadInput(fg_tid, cur_tid, 1) != 0
+            } else {
+                false
+            };
+
+            let _ = BringWindowToTop(hwnd_raw);
+            let _ = SetForegroundWindow(hwnd_raw);
+            let _ = SetActiveWindow(hwnd_raw);
+            let _ = SetFocus(hwnd_raw);
+
+            if attached {
+                let _ = AttachThreadInput(fg_tid, cur_tid, 0);
+            }
+
+            GetForegroundWindow() == hwnd_raw
+        }
+    }
+}
+
+/// 统一恢复并聚焦主窗口：解决最小化/隐藏下 set_focus 空操作、异步状态竞态及 Windows 前台锁问题。
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn bring_main_window_to_front(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    let hwnd_raw = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(windows)]
+    if hwnd_raw != 0 {
+        let _ = win_focus::force_foreground_windows(hwnd_raw);
+    }
+
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    if !window.is_visible().unwrap_or(true) {
+        let _ = window.show();
+    }
+    let _ = window.set_focus();
+
+    #[cfg(windows)]
+    if hwnd_raw != 0 && !win_focus::is_window_foreground(hwnd_raw) {
+        let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default()
@@ -42,12 +143,12 @@ pub fn run() {
         builder = builder
             .plugin(tauri_plugin_window_state::Builder::default().build())
             .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-                // 已有实例运行时，双击 .md 会把路径作为 argv 传到这里。
-                // 解析出 .md 路径后，把窗口拉到前台，并通过事件通知前端打开该文件。
-                if let Some(path) = commands::parse_md_arg(&args) {
-                    if let Some(w) = app.get_webview_window("main") {
-                        let _ = w.set_focus();
-                        let _ = w.emit("open-file-request", path.clone());
+                // 已有实例运行时，无论是否携带 .md 参数，均先恢复并聚焦主窗口，
+                // 避免双击 exe 或最小化状态下双击 .md 后任务栏图标不突出显示。
+                if let Some(w) = app.get_webview_window("main") {
+                    bring_main_window_to_front(&w);
+                    if let Some(path) = commands::parse_md_arg(&args) {
+                        let _ = w.emit("open-file-request", path);
                     }
                 }
             }));
@@ -60,6 +161,10 @@ pub fn run() {
             app.manage(commands::PendingFile::default());
             app.manage(commands::PendingIntents::default());
             app.manage(ai::AiStreamState::default());
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if let Some(w) = app.get_webview_window("main") {
+                bring_main_window_to_front(&w);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -132,4 +237,15 @@ pub fn run() {
                 let _ = event;
             }
         });
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::win_focus;
+
+    #[test]
+    fn win_focus_rejects_null_hwnd() {
+        assert!(!win_focus::is_window_foreground(0));
+        assert!(!win_focus::force_foreground_windows(0));
+    }
 }
