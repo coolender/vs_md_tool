@@ -391,6 +391,20 @@ export function buildDocxBytes(src: string, _title = "Document"): Uint8Array {
       continue;
     }
 
+    if (tok.type === "math_block") {
+      const mathLines = tok.content.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+      const runs = mathLines
+        .map(
+          (line, idx) =>
+            `${idx > 0 ? "<w:r><w:br/></w:r>" : ""}<w:r><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas"/><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">${escapeXml(line)}</w:t></w:r>`,
+        )
+        .join("");
+      bodyBlocks.push(
+        `<w:p><w:pPr><w:jc w:val="center"/><w:shd w:val="clear" w:color="auto" w:fill="F6F8FA"/><w:spacing w:before="80" w:after="80"/></w:pPr>${runs}</w:p>`,
+      );
+      continue;
+    }
+
     if (tok.type === "hr") {
       bodyBlocks.push(
         '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="4" w:color="D0D7DE"/></w:pBdr></w:pPr></w:p>',

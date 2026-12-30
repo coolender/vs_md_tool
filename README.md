@@ -160,7 +160,7 @@ Run `VsMReader_*_x64-setup.exe` (no admin rights required) to install with a Sta
 <summary><b>3. Rich Tag Visualization, Rendering & Multi-Format Export</b></summary>
 
 - **Syntax highlighting**: Shiki (VS Code engine) for 20+ languages with language badges, line-wrap toggle, and one-click copy following light/dark theme.
-- **Math & diagrams**: KaTeX inline `$...$` and block `$$...$$`; lazy-loaded Mermaid ` ```mermaid ` diagrams with click-to-zoom lightbox.
+- **Math & diagrams**: KaTeX math (`$...$` / `$$...$$`, `\(...\)` / `\[...\]`, `\begin{equation|align|aligned|cases|...}` environments, heuristically validated bare `(...)` / `[...]` LaTeX formulas, and automatic `\text{var_name}` underscore tolerance); lazy-loaded Mermaid ` ```mermaid ` diagrams with click-to-zoom lightbox.
 - **Rich tags (strictly sanitized against XSS)**:
   - Safe HTML tags: `<details>`/`<summary>`, `<kbd>`, `<mark>`, `<sub>`/`<sup>`, aligned `<div>`/`<span>`, `<img width>`, HTML tables, etc.
   - Custom containers: `:::tip`, `:::info`, `:::warning`, `:::caution`, `:::details`, etc.

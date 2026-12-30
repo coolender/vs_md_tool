@@ -159,7 +159,7 @@
 <summary><b>三、富标签可视化、排版渲染与多格式导出</b></summary>
 
 - **代码高亮**：Shiki（VS Code 同款引擎），20+ 常用语言，带语言角标、自动折行开关与一键复制，跟随亮/暗主题。
-- **公式与图表**：KaTeX 行内 `$...$` 与块级 `$$...$$`；Mermaid ` ```mermaid ` 懒加载并支持点击大图缩放。
+- **公式与图表**：KaTeX 数学公式（支持 `$...$` / `$$...$$`、`\(...\)` / `\[...\]`、`\begin{equation|align|aligned|cases|...}` 显示环境、启发式识别裸 `(...)` / `[...]` 公式，并自动容错 `\text{var_name}` 未转义下划线）；Mermaid ` ```mermaid ` 懒加载并支持点击大图缩放。
 - **丰富标签可视化（内置严格安全白名单清洗，防 XSS）**：
   - 安全 HTML 标签：`<details>`/`<summary>`、`<kbd>`、`<mark>`、`<sub>`/`<sup>`、`<div>`/`<span>` 对齐、`<img width>`、HTML 表格等。
   - 自定义容器：`:::tip`、`:::info`、`:::warning`、`:::caution`、`:::details` 等。

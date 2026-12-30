@@ -76,6 +76,7 @@ const ALLOWED_ATTRS = new Set([
   "fence", "separator", "accent", "accentunder", "encoding", "columnalign",
   "rowalign", "columnspacing", "rowspacing", "linethickness", "scriptlevel",
   "minsize", "maxsize", "movablelimits", "voffset", "depth", "mathsize",
+  "notation", "displaystyle", "mathcolor", "columnlines", "rowlines",
   // SVG 安全属性（供 KaTeX 公式符号及内联矢量图）
   "viewbox", "preserveaspectratio", "d", "fill", "stroke", "stroke-width",
   "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset",
@@ -98,6 +99,7 @@ const ALLOWED_STYLE_PROPS = new Set([
   "border-color", "border-width", "border-style", "border-radius",
   "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
   "border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
+  "border-top-style", "border-right-style", "border-bottom-style", "border-left-style",
   "border-collapse", "border-spacing",
   "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
   "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",

@@ -1,13 +1,13 @@
 import MarkdownIt from "markdown-it";
 import anchor from "markdown-it-anchor";
 import taskLists from "markdown-it-task-lists";
-import katexPlugin from "@vscode/markdown-it-katex";
 import { createHighlighter, type Highlighter } from "shiki";
 import { theme } from "../theme/theme.ts";
 import { markPlugin } from "./markPlugin.ts";
 import { calloutAndFrontmatterPlugin } from "./calloutPlugin.ts";
 import { wikiLinkPlugin } from "./wikiLinkPlugin.ts";
 import { richTagsPlugin } from "./richTagsPlugin.ts";
+import { mathPlugin } from "./mathPlugin.ts";
 
 /**
  * Markdown 解析器（单例）。
@@ -164,6 +164,7 @@ const LINE_TOKEN_TYPES = new Set([
   "list_item_open",
   "table_open",
   "hr",
+  "math_block",
 ]);
 md.core.ruler.push("inject_source_line", (state) => {
   for (const token of state.tokens) {
@@ -174,8 +175,8 @@ md.core.ruler.push("inject_source_line", (state) => {
   return false;
 });
 
-// KaTeX 数学公式（$...$ 行内，$$...$$ 块级）
-md.use(katexPlugin.default ?? katexPlugin, {
+// KaTeX 数学公式（支持 $...$/$$...$$、\(...\)/\[...\]、\begin{...}、裸 (...)/[...] 及 \text{var_name} 容错）
+md.use(mathPlugin, {
   throwOnError: false,
   errorColor: "#cf222e",
 });
@@ -274,7 +275,11 @@ function extractInlinePlainText(inline?: {
   if (!inline?.children) return "";
   let out = "";
   for (const child of inline.children) {
-    if (child.type === "text" || child.type === "code_inline") {
+    if (
+      child.type === "text" ||
+      child.type === "code_inline" ||
+      child.type === "math_inline"
+    ) {
       out += child.content;
     } else if (child.type === "softbreak" || child.type === "hardbreak") {
       out += " ";
