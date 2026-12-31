@@ -311,12 +311,14 @@ const markdownShortcuts = EditorView.domEventHandlers({
         e.stopPropagation();
         return wrapSelection(view, "**");
       case "i":
+        if (e.shiftKey) return false;
         e.preventDefault();
         return wrapSelection(view, "*");
       case "`":
         e.preventDefault();
         return wrapSelection(view, "`");
       case "k":
+        if (e.shiftKey) return false;
         e.preventDefault();
         return insertLink(view);
       default:

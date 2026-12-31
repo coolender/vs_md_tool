@@ -224,6 +224,26 @@ export const AI_SKILLS: AiSkillDef[] = [
     category: "kb",
     desktopOnly: true,
   },
+  {
+    id: "knowledgeSynth",
+    name: "跨文档综合",
+    shortLabel: "🧠 综合",
+    icon: "🧠",
+    slash: "/synth",
+    usage: "/synth [brief|skill|gaps] [主题]",
+    desc: "汇总脱敏多篇笔记生成深度简报、SKILL.md 规范或矛盾盲区体检",
+    category: "kb",
+  },
+  {
+    id: "slideMaker",
+    name: "路演幻灯片",
+    shortLabel: "🎬 幻灯",
+    icon: "🎬",
+    slash: "/slides",
+    usage: "/slides [受众/风格/页数]",
+    desc: "将长文重排为带 --- 分页与 <!-- note: --> 讲稿的 16:9 演示文稿",
+    category: "write",
+  },
 ];
 
 export const SCENE_PRESETS: Record<ResolvedAiScene, string[]> = {

@@ -2,6 +2,7 @@
   import { doc } from "../stores/doc.ts";
   import { isTauri } from "../tauri/fs.ts";
   import { tr } from "../i18n/index.ts";
+  import { openBrainHub } from "../brain/store.ts";
 
   export let onOpenHit: (path: string, line0: number) => void = () => {};
 
@@ -75,6 +76,7 @@
   <div class="bl-head">
     <span class="bl-scope" title={activeDir ?? ""}>{activeDir ?? tr("search.noDir")}</span>
     {#if activeDir}
+      <button type="button" class="bl-btn" on:click={() => openBrainHub("graph")} title="打开知识图谱与断链体检 (Ctrl+Shift+K)">🕸️ 图谱</button>
       <button type="button" class="bl-btn" on:click={expandToParent} title={tr("search.upScope")}>⬆</button>
       <button type="button" class="bl-btn" on:click={() => void scanBacklinks()} title="刷新反链">↻</button>
     {/if}

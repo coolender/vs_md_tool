@@ -217,6 +217,8 @@ export interface AiActionDispatch {
     | "gitReview"
     | "viralPack"
     | "studyTutor"
+    | "slideMaker"
+    | "knowledgeSynth"
     | "wikiLinker"
     | "explain"
     | "translate"
@@ -232,6 +234,8 @@ export interface AiActionDispatch {
   lens?: "architect" | "newbie" | "editor";
   channel?: string;
   tutorMode?: string;
+  synthMode?: string;
+  compiledContext?: string;
 }
 
 export interface DocAiSession {

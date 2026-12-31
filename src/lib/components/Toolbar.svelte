@@ -23,6 +23,9 @@
   import { openDocDiffWorkbench } from "../code/gitClient.ts";
   import { openPublishStudio } from "../monetize/profile.ts";
   import { openPersonaStudio } from "../persona/store.ts";
+  import { openBrainHub } from "../brain/store.ts";
+  import { openSlideDeck } from "../deck/store.ts";
+  import { openCommandPalette } from "../command/store.ts";
   import AiSettingsSection from "../ai/AiSettingsSection.svelte";
   import Bookmarks from "./Bookmarks.svelte";
 
@@ -310,6 +313,16 @@
             role="menuitem"
             on:click={() => {
               showExportMenu = false;
+              openSlideDeck();
+            }}
+          >
+            <span class="open-menu-name">{$t("toolbar.slides.export")}</span>
+          </button>
+          <button
+            class="open-menu-item"
+            role="menuitem"
+            on:click={() => {
+              showExportMenu = false;
               openPublishStudio("wechat");
             }}
           >
@@ -383,6 +396,25 @@
       {$settings.locale === "zh" ? "中" : "En"}
     </button>
     <Bookmarks />
+    <button
+      type="button"
+      class="btn icon"
+      on:click={() => openCommandPalette("")}
+      title={tr("toolbar.palette.title")}
+      aria-label={tr("toolbar.palette.title")}
+    >⌘</button>
+    <button
+      type="button"
+      class="btn"
+      on:click={() => openBrainHub("graph")}
+      title={tr("toolbar.brain.title")}
+    >{$t("toolbar.brain")}</button>
+    <button
+      type="button"
+      class="btn"
+      on:click={() => openSlideDeck()}
+      title={tr("toolbar.slides.title")}
+    >{$t("toolbar.slides")}</button>
     <button
       type="button"
       class="btn"

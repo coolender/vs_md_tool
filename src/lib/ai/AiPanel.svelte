@@ -28,6 +28,7 @@
     buildCodingHandoffPrompt,
   } from "./tools.ts";
   import { openCodePeek, parseCodeReference } from "./codePeek.ts";
+  import { openSlideDeck } from "../deck/store.ts";
   import {
     aiSessionTick,
     loadDocAiSession,
@@ -266,6 +267,8 @@
     { cmd: "/guide", usage: "/guide", desc: "生成目录导览与断链巡检" },
     { cmd: "/quiz", usage: "/quiz", desc: "生成费曼自测题" },
     { cmd: "/tutor", usage: "/tutor [cloze|socratic|drill|elder|life|career] [要求]", desc: "全人群名师精讲/划挖空/变式题/大白话/生活职场顾问" },
+    { cmd: "/slides", usage: "/slides [受众/风格/页数]", desc: "将文档重排为带 --- 分页与讲稿备注的 16:9 演示文稿" },
+    { cmd: "/synth", usage: "/synth [brief|skill|gaps] [主题]", desc: "汇总脱敏多文档生成深度简报、SKILL.md 或知识盲区体检" },
     { cmd: "/lens", usage: "/lens <architect|newbie|editor>", desc: "多视角审阅文档" },
     { cmd: "/compact", usage: "/compact [关注点]", desc: "压缩当前对话历史为摘要" },
     { cmd: "/clear", usage: "/clear", desc: "清空当前对话历史" },
@@ -1247,6 +1250,73 @@
     });
   }
 
+  async function runSlideMakerSkill(rawArg?: string) {
+    if (streaming) return;
+    panelTab = "chat";
+    const { buildSlideMakerPrompt } = await import("./skills/slideMaker.ts");
+    const extra = rawArg?.trim() || undefined;
+    const prompt = buildSlideMakerPrompt({
+      docContent: $doc.content,
+      docPath: $doc.path,
+      instruction: extra,
+    });
+    await sendChat(`🎬 生成路演幻灯片${extra ? `：${extra}` : ""}`, prompt, {
+      skipContext: true,
+    });
+  }
+
+  async function runKnowledgeSynthSkill(
+    rawArg?: string,
+    forcedMode?: string,
+    preCompiledContext?: string,
+  ) {
+    if (streaming) return;
+    panelTab = "chat";
+    const { buildKnowledgeSynthPrompt, parseSynthMode, SYNTH_MODES } = await import(
+      "./skills/knowledgeSynth.ts"
+    );
+    const trimmed = rawArg?.trim() ?? "";
+    let mode = forcedMode ? parseSynthMode(forcedMode) : parseSynthMode("brief");
+    let topic = trimmed;
+    if (!forcedMode && trimmed) {
+      const sp = trimmed.search(/\s/);
+      const first = sp > 0 ? trimmed.slice(0, sp) : trimmed;
+      if (["brief", "skill", "rule", "rules", "agents", "claude", "规范", "手册", "gaps", "gap", "conflict", "audit", "矛盾", "盲区", "体检"].includes(first.toLowerCase())) {
+        mode = parseSynthMode(first);
+        topic = sp > 0 ? trimmed.slice(sp + 1).trim() : "";
+      }
+    }
+    let ctx = preCompiledContext?.trim() ?? "";
+    if (!ctx) {
+      const [{ buildGraphFromTabs }, { compileKnowledgeArtifact }] = await Promise.all([
+        import("../brain/graphEngine.ts"),
+        import("../brain/contextCompiler.ts"),
+      ]);
+      const { tabs: docTabs } = await import("../stores/doc.ts");
+      const curTabs = get(docTabs);
+      const scan = buildGraphFromTabs(
+        curTabs.map((t) => ({ path: t.path, name: t.name, content: t.content })),
+      );
+      const compiled = compileKnowledgeArtifact({
+        format: mode === "skill" ? "skill-md" : "context-pack",
+        title: topic || "当前打开笔记汇总",
+        notes: scan.notes.map((meta, idx) => ({ meta, content: curTabs[idx]?.content ?? "" })),
+        tokenBudget: 16_000,
+        redactSecrets: true,
+      });
+      ctx = compiled.markdown;
+    }
+    const meta = SYNTH_MODES.find((m) => m.id === mode) ?? SYNTH_MODES[0];
+    const prompt = buildKnowledgeSynthPrompt({
+      mode,
+      compiledContext: ctx,
+      topic: topic || undefined,
+    });
+    await sendChat(`${meta.icon} ${meta.shortLabel}${topic ? `：${topic}` : ""}`, prompt, {
+      skipContext: true,
+    });
+  }
+
   async function runWikiLinkerSkill() {
     if (streaming) return;
     if (!$doc.path || !isTauri) {
@@ -1530,6 +1600,14 @@
         void runStudyTutorSkill(inputText.trim() || undefined);
         if (inputText.trim()) inputText = "";
         break;
+      case "slideMaker":
+        void runSlideMakerSkill(inputText.trim() || undefined);
+        if (inputText.trim()) inputText = "";
+        break;
+      case "knowledgeSynth":
+        void runKnowledgeSynthSkill(inputText.trim() || undefined);
+        if (inputText.trim()) inputText = "";
+        break;
     }
   }
 
@@ -1793,6 +1871,8 @@
         "- `/verify` / `/guide` / `/wikilink`：源码核验 / 目录导览 / 自动双链织网",
         "- `/summary` / `/mindmap` / `/xray` / `/quiz` / `/lens`：阅读理解工具",
         "- `/tutor [cloze|socratic|drill|elder|life|career] [要求]`：全人群名师辅导与自动划考点挖空",
+        "- `/slides [要求]`：重排为带 `---` 分页与讲稿备注的 16:9 演示文稿",
+        "- `/synth [brief|skill|gaps] [主题]`：跨文档脱敏综合简报 / `SKILL.md` / 盲区体检",
         "- `/compact [关注点]` / `/clear` / `/new` / `/newwin`：会话压缩、清空与多窗口",
       ].join("\n"),
       createdAt: Date.now(),
@@ -1838,6 +1918,12 @@
         break;
       case "studyTutor":
         await runStudyTutorSkill(act.prompt, act.tutorMode);
+        break;
+      case "slideMaker":
+        await runSlideMakerSkill(act.prompt);
+        break;
+      case "knowledgeSynth":
+        await runKnowledgeSynthSkill(act.prompt, act.synthMode, act.compiledContext);
         break;
       case "explain":
         await sendChat(`💡 解释选中内容：\n> ${sel}`, `请结合当前文档上下文，通俗清晰地解释下面这段内容（如含公式或代码请逐步拆解）：\n\n${sel}`);
@@ -2422,6 +2508,8 @@
       if (cmd === "guide") { void runFolderGuide(); return; }
       if (cmd === "quiz") { void runQuiz(); return; }
       if (cmd === "tutor") { void runStudyTutorSkill(arg || undefined); return; }
+      if (cmd === "slides") { void runSlideMakerSkill(arg || undefined); return; }
+      if (cmd === "synth") { void runKnowledgeSynthSkill(arg || undefined); return; }
       if (cmd === "lens") {
         const l = arg === "newbie" || arg === "editor" ? arg : "architect";
         void runLens(l);
@@ -3403,6 +3491,14 @@
                     on:click={() => void insertSvgIntoDoc(msg)}
                     title="将该 SVG 矢量图表安全嵌入当前文档（支持 Ctrl+Z 撤销）"
                   >📊 插入图表到文档</button>
+                {/if}
+                {#if (msg.content.match(/^---$/gm)?.length ?? 0) >= 2 && !msg.editPlan}
+                  <button
+                    type="button"
+                    class="ma-btn primary-chip"
+                    on:click={() => openSlideDeck({ markdown: msg.content, title: "AI 生成路演幻灯片" })}
+                    title="直接在 16:9 演示影院中全屏预览此回复生成的幻灯片"
+                  >🎬 演示影院预览</button>
                 {/if}
                 {#if !msg.editPlan && !msg.isCompacted}
                   <button

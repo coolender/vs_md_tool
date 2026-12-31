@@ -74,6 +74,9 @@
     personaStudioState,
     openPersonaStudio,
   } from "./lib/persona/store.ts";
+  import { brainHubState, openBrainHub } from "./lib/brain/store.ts";
+  import { slideDeckState, openSlideDeck } from "./lib/deck/store.ts";
+  import { commandPaletteState, openCommandPalette } from "./lib/command/store.ts";
   import type { AiPanelMode } from "./lib/ai/types.ts";
   import Lightbox, { type LightboxItem } from "./lib/components/Lightbox.svelte";
   import { get } from "svelte/store";
@@ -298,6 +301,11 @@
         }
       }
 
+      if (e.key === "F1") {
+        e.preventDefault();
+        openCommandPalette("");
+        return;
+      }
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         if (e.key === "ArrowLeft") {
           e.preventDefault();
@@ -353,7 +361,26 @@
           break;
         case "p":
           e.preventDefault();
-          await handlePrintPdf();
+          if (e.shiftKey) {
+            openCommandPalette("");
+          } else {
+            await handlePrintPdf();
+          }
+          break;
+        case "k":
+          if (e.shiftKey) {
+            e.preventDefault();
+            openBrainHub("graph");
+          } else if (!isInEditor(e.target)) {
+            e.preventDefault();
+            openCommandPalette("");
+          }
+          break;
+        case "enter":
+          if (e.shiftKey) {
+            e.preventDefault();
+            openSlideDeck();
+          }
           break;
         case "d":
           if (e.shiftKey && isTauri && !isMobile) {
@@ -1405,6 +1432,29 @@
           const sep = cur.endsWith("\n") ? "" : "\n";
           applyAiDocEdit(`${cur}${sep}${snippet}`);
         }}
+      />
+    {/await}
+  {/if}
+
+  {#if $brainHubState}
+    {#await import("./lib/components/BrainHubModal.svelte") then { default: BrainHubModal }}
+      <BrainHubModal onOpenHit={jumpToFileLine} />
+    {/await}
+  {/if}
+
+  {#if $slideDeckState}
+    {#await import("./lib/components/SlideDeckModal.svelte") then { default: SlideDeckModal }}
+      <SlideDeckModal />
+    {/await}
+  {/if}
+
+  {#if $commandPaletteState}
+    {#await import("./lib/components/CommandPaletteModal.svelte") then { default: CommandPaletteModal }}
+      <CommandPaletteModal
+        onJumpHeading={jumpToHeading}
+        onOpenFileHit={jumpToFileLine}
+        onExportHtml={handleExportHtml}
+        onPrintPdf={() => void handlePrintPdf()}
       />
     {/await}
   {/if}
