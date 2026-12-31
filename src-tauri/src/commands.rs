@@ -197,6 +197,78 @@ pub fn read_text_file(path: String) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| format!("读取失败: {e}"))
 }
 
+/// 纯 Rust RFC 4648 Base64 编码（零外部依赖）。
+pub(crate) fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// 安全读取本地光栅图片（PNG/JPG/WEBP/GIF，<= 4 MB）并返回 Data URL，拒绝 SVG 以防 XSS。
+#[tauri::command]
+pub fn read_image_data_url(path: String) -> Result<String, String> {
+    let p = Path::new(&path);
+    let meta = fs::metadata(p).map_err(|e| format!("无法读取图片文件: {e}"))?;
+    if !meta.is_file() {
+        return Err("目标路径不是有效图片文件".to_string());
+    }
+    const MAX_IMG_BYTES: u64 = 4 * 1024 * 1024;
+    if meta.len() > MAX_IMG_BYTES {
+        return Err("图片大小超过 4 MB 上限，请压缩后再选择".to_string());
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => return Err("仅支持 PNG / JPG / WEBP / GIF 光栅图片（不支持 SVG）".to_string()),
+    };
+    let bytes = fs::read(p).map_err(|e| format!("读取图片内容失败: {e}"))?;
+    Ok(format!("data:{mime};base64,{}", encode_base64(&bytes)))
+}
+
+/// 读取与可执行文件同级的发行版预置 brand.json（桌面端支持，移动端返回 None）。
+#[tauri::command]
+pub fn read_bundled_brand() -> Option<String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        return None;
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let exe = std::env::current_exe().ok()?;
+        let brand_path = exe.parent()?.join("brand.json");
+        let meta = fs::metadata(&brand_path).ok()?;
+        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+            return None;
+        }
+        fs::read_to_string(&brand_path).ok()
+    }
+}
+
 /// 写入文本文件到指定路径（绕开 fs 插件 scope 限制）。
 /// 用于：保存、另存为。返回写入的路径。
 #[tauri::command]
@@ -518,6 +590,33 @@ mod tests {
         assert!(!hist_dir.join("old.json").exists());
         assert!(hist_dir.join("mid.json").exists());
         assert!(hist_dir.join("new.json").exists());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn encode_base64_matches_rfc4648_vectors() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn read_image_data_url_accepts_png_and_rejects_svg() {
+        let tmp = std::env::temp_dir().join("vsmreader_img_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let png = tmp.join("qr.png");
+        fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        let data_url = read_image_data_url(png.to_string_lossy().into_owned()).unwrap();
+        assert!(data_url.starts_with("data:image/png;base64,"));
+
+        let svg = tmp.join("bad.svg");
+        fs::write(&svg, b"<svg></svg>").unwrap();
+        assert!(read_image_data_url(svg.to_string_lossy().into_owned()).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
     }
