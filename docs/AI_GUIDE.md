@@ -77,6 +77,7 @@ Click **`⊞`** to open the full toolbox across 4 categories (Reading / Writing 
 | **🗺️ Mindmap** (`/mindmap`) | Clickable Mermaid overview diagram | Click links below the chart to jump to headings |
 | **🖍️ X-Ray** (`/xray`) | Red (core) / Yellow (details) / Blue (pitfalls) scan | Click **`✨ 固化标黄`** to write `==highlights==` (undoable) |
 | **🎯 Quiz** (`/quiz`) | 4 Feynman-style multiple-choice questions + explanations | Jump straight to the cited source line |
+| **🎓 Tutor** (`/tutor [cloze\|socratic\|drill\|elder\|life\|career] [note]`) | All-crowd coach: auto `==cloze==` Diff, Socratic explanation, 3-level drill problems with collapsible answers, elder plain-language summaries, life & STAR career planning | Pairs with **`🎯 Life` (`Ctrl+Shift+L`)** 18 templates, blank worksheet print, elder large print, offline TTS & SVG table charts |
 
 ### Writing & Visualization (Structured Diff Edits)
 | Skill / Slash | What it does | Tip |
