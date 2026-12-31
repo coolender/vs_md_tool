@@ -8,6 +8,14 @@
     openGitWorkingWorkbench,
     openDocDiffWorkbench,
   } from "../code/gitClient.ts";
+  import {
+    clozeMode,
+    toggleClozeMode,
+    focusTimer,
+    toggleFocusTimer,
+    formatTimerSeconds,
+    openPersonaStudio,
+  } from "../persona/store.ts";
   import { t, tr } from "../i18n/index.ts";
 
   let mode: "default" | "chars" | "words" = "default";
@@ -55,6 +63,29 @@
       on:click={() => openDocDiffWorkbench()}
       title={tr("toolbar.diff.title")}
     >± Diff</button>
+  {/if}
+  <button
+    type="button"
+    class="stats-btn item diff-link"
+    class:active-pill={$clozeMode.active}
+    on:click={() => toggleClozeMode()}
+    title="切换挖空背诵遮罩（点击 ==考点== 逐个揭晓，支持打印空白默写卷）"
+  >🧠 背诵</button>
+  <button
+    type="button"
+    class="stats-btn item diff-link"
+    on:click={() => openPersonaStudio("modes")}
+    title="打开长辈大字关怀、离线语音听书与课堂专注钟"
+  >🔊 朗读</button>
+  {#if $focusTimer.running || $focusTimer.completedCount > 0}
+    <button
+      type="button"
+      class="git-pill item"
+      on:click={() => toggleFocusTimer()}
+      title="{$focusTimer.label}（点击暂停/继续，已完成 {$focusTimer.completedCount} 轮）"
+    >
+      🍅 {formatTimerSeconds($focusTimer.secondsLeft)}{$focusTimer.running ? "" : " ⏸"}
+    </button>
   {/if}
   <span class="spacer"></span>
   <span class="item path" title={$doc.path ?? tr("doc.unsaved")}>
@@ -126,7 +157,9 @@
     padding: 0 4px;
     border-radius: 3px;
   }
-  .diff-link:hover {
+  .diff-link:hover,
+  .diff-link.active-pill {
     color: var(--accent);
+    font-weight: 600;
   }
 </style>

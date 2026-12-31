@@ -15,6 +15,24 @@
   import { aiConfig, aiPanelOpen, activeXRay, getActiveProfile, getLinkedReposForDoc } from "../ai/store.ts";
   import { openCodePeek, parseCodeReference } from "../ai/codePeek.ts";
   import { diffScratchBase, openScratchDiffWorkbench } from "../code/gitClient.ts";
+  import {
+    elderCareMode,
+    elderFontSize,
+    setElderCareMode,
+    setElderFontSize,
+    clozeMode,
+    setClozeActive,
+    setClozeRevealAll,
+    updateClozeCounts,
+  } from "../persona/store.ts";
+  import {
+    ttsState,
+    startTtsForContainer,
+    pauseOrResumeTts,
+    stepTts,
+    stopTts,
+    setTtsRate,
+  } from "../persona/ttsReader.ts";
   import { completeAiChat, stripCodeFence } from "../ai/client.ts";
   import { buildMermaidFixPrompt, buildMermaidEditPrompt } from "../ai/presets.ts";
   import {
@@ -83,7 +101,44 @@
   let lastMode = mode;
   let lastResolvedTheme = $resolvedTheme;
   let lastDocPathForAnn: string | null | undefined = undefined;
+  let lastClozeRevealAll = false;
+  let lastTtsBlock = -1;
   let mermaidFixing = false;
+
+  function syncClozeMarks(forceRevealFlag?: boolean) {
+    if (!container) return;
+    const marks = Array.from(
+      container.querySelectorAll<HTMLElement>("mark:not(.preview-find-hit):not(.vsm-overlay-hl)"),
+    );
+    if (!$clozeMode.active) {
+      marks.forEach((m) => m.classList.remove("cloze-revealed"));
+      updateClozeCounts(0, marks.length);
+      return;
+    }
+    if (forceRevealFlag !== undefined) {
+      marks.forEach((m) => m.classList.toggle("cloze-revealed", forceRevealFlag));
+    }
+    const revealed = marks.filter((m) => m.classList.contains("cloze-revealed")).length;
+    updateClozeCounts(revealed, marks.length);
+  }
+
+  function printBlankWorksheet() {
+    if (!container) return;
+    document.documentElement.dataset.clozePrint = "blank";
+    const clear = () => {
+      delete document.documentElement.dataset.clozePrint;
+      window.removeEventListener("afterprint", clear);
+    };
+    window.addEventListener("afterprint", clear);
+    setTimeout(() => {
+      window.print();
+      setTimeout(clear, 1200);
+    }, 60);
+  }
+
+  function printLargeElder() {
+    setTimeout(() => window.print(), 60);
+  }
   // 切入新标签后待恢复的滚动位置 / 锚点（渲染完成后应用）
   let pendingRestore: number | null = null;
   let pendingAnchor: string | null = null;
@@ -147,6 +202,7 @@
     });
 
     decorateInlineCodeRefs(container);
+    syncClozeMarks($clozeMode.revealAll ? true : undefined);
 
     // 仅阅读模式下由预览区监听标题滚动更新大纲高亮；编辑/分栏模式由编辑器主导，避免竞态覆盖
     if (mode === "read") {
@@ -224,8 +280,31 @@
   // 切标签：存出旧标签滚动位置，新标签渲染后恢复（未访问过的新标签归零）
   $: if (scrollEl && tabId !== lastTabId) {
     if (lastTabId) previewScrollTops.set(lastTabId, scrollEl.scrollTop);
+    if ($ttsState.playing || $ttsState.paused) stopTts();
     lastTabId = tabId;
     pendingRestore = pendingAnchor ? null : (previewScrollTops.get(tabId) ?? 0);
+  }
+
+  // 挖空背诵模式变化时同步遮罩计数与全部揭晓/遮住
+  $: if (container && ($clozeMode.active || $clozeMode.revealAll !== lastClozeRevealAll)) {
+    const changedReveal = $clozeMode.revealAll !== lastClozeRevealAll;
+    lastClozeRevealAll = $clozeMode.revealAll;
+    syncClozeMarks(changedReveal ? $clozeMode.revealAll : undefined);
+  } else if (container && !$clozeMode.active) {
+    container.querySelectorAll("mark.cloze-revealed").forEach((m) => m.classList.remove("cloze-revealed"));
+  }
+
+  // TTS 朗读块同步高亮与平滑滚动
+  $: if (container && $ttsState.activeDomBlock !== lastTtsBlock) {
+    lastTtsBlock = $ttsState.activeDomBlock;
+    container.querySelectorAll("[data-tts-active]").forEach((el) => el.removeAttribute("data-tts-active"));
+    if (lastTtsBlock >= 0) {
+      const targetBlock = container.querySelector(`[data-tts-block="${lastTtsBlock}"]`) as HTMLElement | null;
+      if (targetBlock) {
+        targetBlock.setAttribute("data-tts-active", "true");
+        targetBlock.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
   }
 
   // 模式切换：仅阅读模式启用 IntersectionObserver
@@ -557,6 +636,19 @@
       return;
     }
 
+    const markEl = target.closest("mark") as HTMLElement | null;
+    if (
+      $clozeMode.active &&
+      markEl &&
+      !markEl.classList.contains("preview-find-hit") &&
+      !markEl.classList.contains("vsm-overlay-hl")
+    ) {
+      e.preventDefault();
+      markEl.classList.toggle("cloze-revealed");
+      syncClozeMarks();
+      return;
+    }
+
     const a = target.closest("a");
     if (a) {
       handleLinkClick(e, a);
@@ -826,6 +918,7 @@
     io?.disconnect();
     io = null;
     if (scrollRaf !== null) cancelAnimationFrame(scrollRaf);
+    if ($ttsState.playing || $ttsState.paused) stopTts();
     // 卸载前存出当前标签滚动位置
     if (lastTabId && scrollEl) previewScrollTops.set(lastTabId, scrollEl.scrollTop);
   });
@@ -835,6 +928,7 @@
 <div
   class="preview-scroll"
   class:full={mode === "read"}
+  class:cloze-active={$clozeMode.active}
   bind:this={scrollEl}
   on:scroll={onPreviewScroll}
   on:click={handlePreviewClick}
@@ -849,6 +943,61 @@
     {container}
     onClose={() => (findOpen = false)}
   />
+  {#if $elderCareMode || $clozeMode.active || $ttsState.playing || $ttsState.paused}
+    <div class="study-care-bar" on:click|stopPropagation>
+      {#if $elderCareMode}
+        <div class="scb-group">
+          <span class="scb-label">👓 长辈关怀 ({$elderFontSize}px)</span>
+          <button type="button" class="xr-btn" on:click={() => setElderFontSize($elderFontSize - 2)}>字小 A−</button>
+          <button type="button" class="xr-btn" on:click={() => setElderFontSize($elderFontSize + 2)}>字大 A+</button>
+          {#if $ttsState.supported}
+            <button
+              type="button"
+              class="xr-btn"
+              on:click={() => {
+                if ($ttsState.playing || $ttsState.paused) pauseOrResumeTts();
+                else startTtsForContainer(container);
+              }}
+            >{$ttsState.playing ? "⏸ 暂停朗读" : "🔊 朗读全文"}</button>
+          {/if}
+          <button type="button" class="xr-btn" on:click={printLargeElder}>🖨️ 大字打印</button>
+          <button type="button" class="xr-btn" on:click={() => setElderCareMode(false)}>退出</button>
+        </div>
+      {/if}
+      {#if $clozeMode.active}
+        <div class="scb-group">
+          <span class="scb-label">🧠 背诵自测：{$clozeMode.revealedCount}/{$clozeMode.totalCount}</span>
+          <button
+            type="button"
+            class="xr-btn"
+            on:click={() => setClozeRevealAll(!$clozeMode.revealAll)}
+          >{$clozeMode.revealAll ? "🙈 全部遮住" : "👁 全部揭晓"}</button>
+          <button type="button" class="xr-btn" on:click={printBlankWorksheet}>🖨️ 打印空白默写卷</button>
+          <button type="button" class="xr-btn" on:click={() => setClozeActive(false)}>退出</button>
+        </div>
+      {/if}
+      {#if $ttsState.playing || $ttsState.paused}
+        <div class="scb-group">
+          <span class="scb-label">🔊 听书 ({$ttsState.currentSegment + 1}/{$ttsState.totalSegments})</span>
+          <button type="button" class="xr-btn" on:click={() => stepTts(-1)} title="上一段">⏮</button>
+          <button type="button" class="xr-btn" on:click={pauseOrResumeTts}>{$ttsState.paused ? "▶" : "⏸"}</button>
+          <button type="button" class="xr-btn" on:click={() => stepTts(1)} title="下一段">⏭</button>
+          <select
+            class="scb-rate"
+            value={$ttsState.rate}
+            on:change={(e) => setTtsRate(Number(e.currentTarget.value))}
+            title="语速"
+          >
+            <option value={0.8}>0.8x</option>
+            <option value={1.0}>1.0x</option>
+            <option value={1.25}>1.25x</option>
+            <option value={1.5}>1.5x</option>
+          </select>
+          <button type="button" class="xr-btn" on:click={stopTts} title="停止朗读">⏹</button>
+        </div>
+      {/if}
+    </div>
+  {/if}
   {#if $aiConfig.enabled && $activeXRay.length > 0}
     <div class="xray-bar" on:click|stopPropagation>
       <span>🖍️ X 光导读 ({$activeXRay.length})：🟡 结论 · 🔵 定义 · 🔴 坑点</span>
@@ -914,6 +1063,44 @@
   .xr-btn:hover {
     border-color: var(--accent);
     color: var(--accent);
+  }
+  .study-care-bar {
+    position: sticky;
+    top: 8px;
+    z-index: 36;
+    margin: 8px auto 0;
+    max-width: var(--reading-max-width);
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--fg);
+  }
+  .scb-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+  }
+  .scb-label {
+    font-weight: 600;
+    color: var(--accent);
+    margin-right: 2px;
+  }
+  .scb-rate {
+    height: 22px;
+    padding: 0 4px;
+    border-radius: 4px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+    color: var(--fg);
+    font-size: 11px;
   }
   /* 阅读模式：内容铺满，不再强制窄列居中 */
   .preview-scroll.full .reading-col {

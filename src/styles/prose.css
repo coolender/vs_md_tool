@@ -682,3 +682,75 @@ html:not([data-ai-enabled="true"]) .prose .mermaid-ai-edit-btn,
 html:not([data-ai-enabled="true"]) .prose .mermaid-fix-btn {
   display: none !important;
 }
+
+/* ===== 长辈关怀大字护眼模式（不污染用户原本保存的 themePrefs） ===== */
+:root[data-elder-care="true"] {
+  --reading-bg: #fbf6ea;
+  --reading-fg: #141414;
+  --reading-font-size: var(--elder-font-size, 24px);
+  --reading-line-height: 1.98;
+}
+:root[data-theme="dark"][data-elder-care="true"] {
+  --reading-bg: #161411;
+  --reading-fg: #f7eed6;
+}
+:root[data-elder-care="true"] .prose p,
+:root[data-elder-care="true"] .prose li {
+  margin-bottom: 0.9em;
+  letter-spacing: 0.02em;
+}
+:root[data-elder-care="true"] .prose h1,
+:root[data-elder-care="true"] .prose h2,
+:root[data-elder-care="true"] .prose h3 {
+  font-weight: 700;
+}
+
+/* ===== 初高中主动回忆挖空背诵遮罩（基于 ==考点== 语法，零破坏原文档） ===== */
+.preview-scroll.cloze-active .prose mark:not(.preview-find-hit):not(.vsm-overlay-hl):not(.cloze-revealed) {
+  background: color-mix(in srgb, var(--accent) 22%, var(--border));
+  color: transparent !important;
+  border-radius: 4px;
+  border-bottom: 2px dashed var(--accent);
+  cursor: pointer;
+  user-select: none;
+  padding: 0.08em 0.42em;
+  transition: all 0.15s ease;
+}
+.preview-scroll.cloze-active .prose mark:not(.preview-find-hit):not(.vsm-overlay-hl):not(.cloze-revealed) > * {
+  opacity: 0;
+  pointer-events: none;
+}
+.preview-scroll.cloze-active .prose mark.cloze-revealed {
+  cursor: pointer;
+  border-bottom: 2px solid #1a7f37;
+  transition: all 0.15s ease;
+}
+
+/* ===== 原生离线语音听书当前段落高亮 ===== */
+.prose [data-tts-active="true"] {
+  border-left: 4px solid var(--accent);
+  padding-left: 10px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-radius: 4px;
+  transition: background 0.2s ease;
+}
+
+/* ===== 打印空白默写卷 & 大字清晰打印 ===== */
+@media print {
+  .study-care-bar,
+  .xray-bar,
+  .back-top-btn,
+  .read-progress-track {
+    display: none !important;
+  }
+  :root[data-cloze-print="blank"] .prose mark:not(.preview-find-hit):not(.vsm-overlay-hl):not(.cloze-revealed) {
+    background: transparent !important;
+    color: transparent !important;
+    border-bottom: 1.5px solid #111 !important;
+    padding: 0 0.5em !important;
+    border-radius: 0 !important;
+  }
+  :root[data-cloze-print="blank"] .prose mark:not(.preview-find-hit):not(.vsm-overlay-hl):not(.cloze-revealed) > * {
+    opacity: 0 !important;
+  }
+}
