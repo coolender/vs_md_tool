@@ -1215,7 +1215,7 @@
             <option value="WORKDIR"></option>
             <option value="HEAD"></option>
             {#each refs as rf}
-              <option value={rf.name}>{rf.kind === "tag" ? "🏷" : "⎇"} {rf.short_hash}</option>
+              <option value={rf.name}>{rf.kind === "tag" ? "🏷" : rf.kind === "remote" ? "☁" : "⎇"} {rf.short_hash}</option>
             {/each}
             {#each commits.slice(0, 30) as c}
               <option value={c.short_hash}>{c.subject}</option>
@@ -1260,7 +1260,7 @@
                       else { targetRev = rf.name; void loadHistoryRangeDiff(); }
                     }}
                     title="{rf.kind}: {rf.name} ({rf.date})"
-                  >{rf.kind === "tag" ? "🏷" : "⎇"} {rf.name}</button>
+                  >{rf.kind === "tag" ? "🏷" : rf.kind === "remote" ? "☁" : "⎇"} {rf.name}</button>
                 {/each}
               </div>
             {/if}

@@ -57,7 +57,7 @@ pub struct GitCommitItem {
 #[derive(Serialize, Debug, Clone)]
 pub struct GitRefItem {
     pub name: String,
-    /// "branch" | "tag"
+    /// "branch" | "remote" | "tag"
     pub kind: String,
     pub short_hash: String,
     pub subject: String,
@@ -711,9 +711,10 @@ pub fn git_list_refs(dir: String) -> Result<Vec<GitRefItem>, String> {
             &[
                 "for-each-ref",
                 "--sort=-creatordate",
-                "--count=80",
-                "--format=%(refname)%x1f%(refname:short)%x1f%(objectname:short)%x1f%(creatordate:short)%x1f%(subject)%x1e",
+                "--count=120",
+                "--format=%(refname)%1f%(refname:short)%1f%(objectname:short)%1f%(creatordate:short)%1f%(subject)%1e",
                 "refs/heads",
+                "refs/remotes",
                 "refs/tags",
             ],
         )
@@ -730,8 +731,13 @@ pub fn git_list_refs(dir: String) -> Result<Vec<GitRefItem>, String> {
                 continue;
             }
             let full = fields[0].trim();
+            if full.starts_with("refs/remotes/") && full.ends_with("/HEAD") {
+                continue;
+            }
             let kind = if full.starts_with("refs/tags/") {
                 "tag"
+            } else if full.starts_with("refs/remotes/") {
+                "remote"
             } else {
                 "branch"
             };
@@ -1314,6 +1320,72 @@ summary Version of file
         let blame = git_file_blame(dir_str.clone(), "hello.md".to_string(), Some(50)).unwrap();
         assert!(blame.len() >= 2);
         assert!(blame.iter().any(|b| b.is_uncommitted));
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn git_list_refs_includes_remote_and_skips_head_and_range_vs_workdir_works() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "vsmreader_git_refs_test_{}_{}",
+            std::process::id(),
+            COMMIT_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+        let dir_str = temp_dir.to_string_lossy().into_owned();
+
+        run_git(&temp_dir, &["init"]).unwrap();
+        let _ = run_git(&temp_dir, &["config", "user.name", "Test User"]);
+        let _ = run_git(&temp_dir, &["config", "user.email", "test@example.com"]);
+
+        fs::write(temp_dir.join("app.py"), "x = 1\n").unwrap();
+        git_stage_all(dir_str.clone()).unwrap();
+        git_commit_changes(dir_str.clone(), "feat: v1".to_string()).unwrap();
+        let c1 = git_list_commits(dir_str.clone(), Some("app.py".to_string()), Some(5), None).unwrap()[0].hash.clone();
+
+        run_git(&temp_dir, &["tag", "v1.0"]).unwrap();
+        run_git(&temp_dir, &["update-ref", "refs/remotes/origin/main", &c1]).unwrap();
+        run_git(&temp_dir, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]).unwrap();
+
+        fs::write(temp_dir.join("app.py"), "x = 2\ny = 3\n").unwrap();
+        git_stage_all(dir_str.clone()).unwrap();
+        git_commit_changes(dir_str.clone(), "feat: v2".to_string()).unwrap();
+
+        let refs = git_list_refs(dir_str.clone()).unwrap();
+        assert!(refs.iter().any(|r| r.kind == "branch"));
+        assert!(refs.iter().any(|r| r.kind == "tag" && r.name == "v1.0"));
+        assert!(refs.iter().any(|r| r.kind == "remote" && r.name == "origin/main"));
+        assert!(!refs.iter().any(|r| r.name == "origin/HEAD"));
+
+        // Working tree is clean against HEAD, yet range c1 -> WORKDIR must show the diff
+        let working = git_get_diff(
+            dir_str.clone(),
+            "working".to_string(),
+            None,
+            None,
+            Some("app.py".to_string()),
+            Some(20_000),
+            Some(false),
+        )
+        .unwrap();
+        assert!(working.unified_patch.trim().is_empty());
+
+        let vs_local = git_get_diff(
+            dir_str.clone(),
+            "range".to_string(),
+            Some(c1),
+            Some("WORKDIR".to_string()),
+            Some("app.py".to_string()),
+            Some(20_000),
+            Some(false),
+        )
+        .unwrap();
+        assert!(vs_local.unified_patch.contains("-x = 1"));
+        assert!(vs_local.unified_patch.contains("+x = 2"));
+        assert_eq!(vs_local.old_content, "x = 1\n");
+        assert_eq!(vs_local.new_content, "x = 2\ny = 3\n");
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

@@ -38,7 +38,7 @@ export interface GitCommitItem {
 
 export interface GitRefItem {
   name: string;
-  kind: "branch" | "tag";
+  kind: "branch" | "remote" | "tag";
   short_hash: string;
   subject: string;
   date: string;
