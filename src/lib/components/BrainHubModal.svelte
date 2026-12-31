@@ -882,7 +882,16 @@
   .bh-node.orphan circle { fill: #94a3b8; }
   .bh-node.nbr circle { fill: #10b981; }
   .bh-node.focus circle { fill: #f59e0b; stroke: var(--fg); stroke-width: 2.6; }
-  .bh-node text { fill: var(--fg); font-size: 11px; font-weight: 500; pointer-events: none; }
+  .bh-node text {
+    fill: var(--fg);
+    font-size: 11px;
+    font-weight: 500;
+    pointer-events: none;
+    paint-order: stroke;
+    stroke: var(--bg);
+    stroke-width: 4px;
+    stroke-linejoin: round;
+  }
   .bh-legend {
     position: absolute; left: 10px; bottom: 8px; display: flex; gap: 10px; align-items: center;
     font-size: 10.5px; color: var(--fg-muted); padding: 3px 9px; border-radius: 999px;

@@ -338,7 +338,9 @@ export function layoutForceGraph(
 ): GraphLayoutResult {
   const width = opts?.width ?? 920;
   const height = opts?.height ?? 540;
-  const pad = 52;
+  const padX = Math.min(110, Math.round(width * 0.12));
+  const padY = 60;
+  const pad = padX;
   const tagFilter = (opts?.tagFilter ?? "").trim().toLowerCase();
   const query = (opts?.query ?? "").trim().toLowerCase();
 
@@ -483,8 +485,8 @@ export function layoutForceGraph(
           nodes[i].x += (dispX[i] / len) * step;
           nodes[i].y += (dispY[i] / len) * step;
         }
-        nodes[i].x = Math.max(pad, Math.min(width - pad, nodes[i].x));
-        nodes[i].y = Math.max(pad, Math.min(height - pad, nodes[i].y));
+        nodes[i].x = Math.max(padX, Math.min(width - padX, nodes[i].x));
+        nodes[i].y = Math.max(padY, Math.min(height - padY, nodes[i].y));
       }
     }
   }
