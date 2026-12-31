@@ -1,4 +1,4 @@
-# VsMReader v0.6.0 Complete User Manual
+# VsMReader v0.7.0 Complete User Manual
 
 > **~7.9 MB Portable · Native Markdown Reader / Editor / Study & Life Space / Creator Studio / Git Workbench**
 >
@@ -157,7 +157,29 @@ Press **`Ctrl+Shift+M`** or click **`💰 Studio`** to open 5 monetization tabs:
 
 ---
 
-## 7. Developer Workbench: Git, Diff, Code Peek & AI Review
+## 7. AI-Era Trio: Omnibar, Knowledge Graph Compiler & Slide Deck Cinema (v0.7.0)
+
+### 1. Global Omnibar Command Palette (`Ctrl+Shift+P` / `F1` / `Ctrl+K` outside editor)
+Prefix routing: `>` commands & modes, `#` outline headings & `==highlights==`, `@` 18 templates, `/` **19 AI skills**, or no prefix to fuzzy-search tabs, workspace notes, and recent files.
+
+### 2. Knowledge Graph & Redacted `SKILL.md` Compiler (`Ctrl+Shift+K`)
+
+![Knowledge Graph and SKILL.md Compiler](media/07-knowledge-graph.png)
+
+- **Interactive SVG Force Graph**: Desktop scans folders via symlink-safe Rust `scan_knowledge_graph` (skipping `.env`/keys); browser falls back to open tabs. Filter by `#tag`, zoom/pan, highlight 1-hop neighbors, double-click to open.
+- **Vault Doctor & Cross-Note Todos**: Finds broken `[[WikiLink]]`/relative `.md` links (1-click jump or create note), lists orphan notes, and aggregates all `- [ ]`/`- [x]` tasks across notes.
+- **Context & `SKILL.md` Compiler**: Local secret/token/PEM & optional PII redaction shield with `4K/16K/32K/64K` token budgeting for `Context Pack`, `SKILL.md`/`AGENTS.md`, `Deep Research Brief`, or `Action Plan` — connects directly to `/synth`.
+
+### 3. 16:9 Slide Deck Cinema & Standalone `.slides.html` (`Ctrl+Shift+Enter`)
+
+![16:9 Slide Deck Cinema and Teleprompter](media/08-slide-cinema.png)
+
+- Fence- & `$$`-math-safe splitter (`---` / `##`) extracting `<!-- note: ... -->` / `:::notes` / `> Note:` speaker notes.
+- 6 Keynote themes, `←/→/Space` nav, `G` overview grid, `N` teleprompter + timer, `L` laser pointer, `🔊` offline TTS auto-advance narration, and zero-dependency `.slides.html` export (with `</script>` breakout & script stripping), paired with `/slides`.
+
+---
+
+## 8. Developer Workbench: Git, Diff, Code Peek & AI Review
 
 > Native Git and filesystem code features run in the **Windows / macOS desktop builds**, 100% offline with zero new dependencies.
 
@@ -167,7 +189,7 @@ Press **`Ctrl+Shift+M`** or click **`💰 Studio`** to open 5 monetization tabs:
 
 ---
 
-## 8. Shortcuts & FAQ
+## 9. Shortcuts & FAQ
 
 ### Essential Shortcuts (`Ctrl` = `Cmd` on macOS)
 
@@ -180,6 +202,7 @@ Press **`Ctrl+Shift+M`** or click **`💰 Studio`** to open 5 monetization tabs:
 | `Ctrl+B` / `Ctrl+I` | Bold (or Sidebar) / Italic | `` Ctrl+` `` / `Ctrl+Shift+H` | Inline code / `==Highlight==` |
 | `Ctrl+K` / `Ctrl+1`~`6` | Link / H1–H6 | `Ctrl+8` / `Ctrl+/` | HR / Comment toggle |
 | **`Ctrl+Shift+L`** | **All-Crowd Life Space** | **`Ctrl+Shift+M`** | **Creator Studio** |
+| **`Ctrl+Shift+P` / `F1`** | **Global Omnibar Command Palette** | **`Ctrl+Shift+K` / `Ctrl+Shift+Enter`** | **Knowledge Graph / Slide Cinema** |
 | **`Ctrl+Shift+D`** | **Diff & Git Workbench** | **`Ctrl+Shift+G`** | **Git Sidebar** |
 | `Ctrl+Shift+E` / `Ctrl+P` | Export HTML / Print PDF | `Ctrl+J` | Toggle AI panel |
 | `Ctrl+Shift+A` / `Ctrl+Shift+V` / `Alt+\` | AI rewrite / Smart paste / Ghost text | `Esc` | Close active modal |

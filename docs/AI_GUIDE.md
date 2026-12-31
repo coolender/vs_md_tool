@@ -87,6 +87,7 @@ Click **`⊞`** to open the full toolbox across 4 categories (Reading / Writing 
 | **📊 SVG Chart** (`/svg [prompt]`) | Turns text/tables into theme-adaptive vector `<svg>` infocards | Also in selection popover (**`🖼 SVG图`**); lightbox zoom & 1-click insert |
 | **🎭 Lens** (`/lens`) | Reviews as **Architect / Newcomer / Chief Editor** | Catch blind spots before publishing |
 | **💰 Viral** (`/viral [xhs\|wechat\|video\|paid\|thread\|pitch] [note]`) | Rewrites docs into RedNote cards, WeChat articles, 90s video scripts, paid-column sales pages, Threads, or release pitches | Pairs with **`💰 Creator Studio` (`Ctrl+Shift+M`)** for 1080px PNG cards, multi-theme WeChat export & `<!-- paywall -->` splits; `pitch` attaches sanitized Git Diff |
+| **🎬 Slides** (`/slides [audience/style]`) | Turns long docs into 16:9 Markdown decks with `---` breaks and `<!-- note: -->` speaker scripts | Replies show a one-click **`🎬 演示影院预览`** button to launch Slide Cinema & export `.slides.html` |
 
 ### Dev & Codebase (Desktop Only)
 | Skill / Slash | What it does | Tip |
@@ -102,6 +103,7 @@ Click **`⊞`** to open the full toolbox across 4 categories (Reading / Writing 
 |---|---|---|
 | **📑 Guide** (`/guide`) | Generates a folder README guide and runs a **broken-link audit** | Ideal for onboarding onto doc folders |
 | **🕸️ WikiLink** (`/wikilink`) | **Smart WikiLink Weaver**: scans sibling notes & proposes `[[WikiLink]]` Diff patches | Works seamlessly with the Backlinks tab |
+| **🧠 Synth** (`/synth [brief\|skill\|gaps] [topic]`) | **Cross-Note Synthesis**: generates cited deep briefs, reusable `SKILL.md` specs, or contradiction/gap audits | Pairs with **`🧠 Graph` (`Ctrl+Shift+K`)** local secret/PII redaction shield & token-budgeted compiler |
 
 > Also includes the **`👻 Notes`** pane to manage sidecar annotations and export them as standalone Markdown (`📤`).
 

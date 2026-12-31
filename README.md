@@ -45,7 +45,7 @@ Grab the build for your OS from Releases — both mirrors host identical binarie
 - **📚 [Complete User Manual (v0.6.0, with video timestamps & shortcuts)](docs/USER_MANUAL.md)**
 
 <details>
-<summary><b>📸 Click to view 6 real UI screenshots</b></summary>
+<summary><b>📸 Click to view 8 real UI screenshots</b></summary>
 
 | Split Reading & KaTeX Math | Cloze Active-Recall Mask |
 |---|---|
@@ -58,6 +58,10 @@ Grab the build for your OS from Releases — both mirrors host identical binarie
 | Table & Checklist SVG Trend Chart | Creator Studio (1080px Social Cards) |
 |---|---|
 | ![SVG Trend Chart](docs/media/05-tracker-svg.png) | ![Creator Studio](docs/media/06-creator-studio.png) |
+
+| Knowledge Graph & Redacted SKILL.md Compiler | 16:9 Slide Deck Cinema & Teleprompter |
+|---|---|
+| ![Knowledge Graph & Compiler](docs/media/07-knowledge-graph.png) | ![16:9 Slide Cinema](docs/media/08-slide-cinema.png) |
 
 </details>
 
@@ -72,7 +76,7 @@ Grab the build for your OS from Releases — both mirrors host identical binarie
 | **Reading & Rich Tags** | Shiki / KaTeX / Mermaid / **multi-line `<svg>` figures** / foldable callouts / `:::containers` / `<think>` / footnotes / sanitized HTML | Often needs plugins or breaks on rich HTML | Minimal formatting |
 | **Anti-Loss Safety** | Per-tab undo stack + throttled auto-save + crash drafts + atomic writes + **3-way unsaved close dialog** | Varies | Easy to lose unsaved edits |
 | **Docs + Source Code** | File tree (with code peek toggle), Outline, `[[WikiLinks]]` + Backlinks, native Rust search, **Git sidebar & Diff Workbench (history/range/blame/AI context pack)**, **Code Peek** | Usually no native Git history diff | None |
-| **AI Workbench** | **Scene-based workbench (17 skills, lazy-loaded)** + Diff doc editing + **Read-only Code Agent** + **AI Code Review (`/review`)** + **Git Range → Doc Sync (`/git`)** + **Viral Monetization (`/viral`)** + **All-Crowd Tutor (`/tutor`)** | Single chat box or locked-in subscription | None |
+| **AI Workbench** | **Scene-based workbench (19 skills, lazy-loaded)** + Diff doc editing + **Read-only Code Agent** + **AI Code Review (`/review`)** + **Git Range → Doc Sync (`/git`)** + **Viral Monetization (`/viral`)** + **All-Crowd Tutor (`/tutor`)** + **Slides (`/slides`)** + **Synthesis (`/synth`)** | Single chat box or locked-in subscription | None |
 
 ---
 
@@ -102,6 +106,11 @@ Grab the build for your OS from Releases — both mirrors host identical binarie
 - **Elder-Care & Accessibility**: Blood pressure/medication log, hospital visit checklist & anti-fraud large-print card; **`👓 Elder-Care Large-Print Mode`** (20–32px warm paper, isolated from saved prefs) and **`🔊 Offline TTS Voice Reader`** (skips code blocks, speaks LaTeX naturally).
 - **Women, Men & Family Life**: 18 ready-to-use templates covering cycle/skincare & savings ledgers, capsule travel, strength training PR logs, investment journals, STAR career logs, road-trip gear, renovation budgets & meal prep — paired with **`📊 Checklist & Table SVG Trend Charts`**.
 
+### 🧠 AI-Era Knowledge Operating System (v0.7.0 · 100% Offline, Zero New Dependencies)
+- **⌘ Global Omnibar Command Palette (`Ctrl+Shift+P` / `F1` / `Ctrl+K` outside editor)**: Fuzzy launcher across commands (`>`), open tabs, folder files, doc outline & `==highlights==` (`#`), 18 templates (`@`), and **19 AI skills** (`/`).
+- **🧠 Second-Brain Knowledge Graph & AI Context / `SKILL.md` Compiler (`Ctrl+Shift+K`)**: Native Rust `scan_knowledge_graph` (symlink-safe, skips `.env`/keys) powers an **interactive SVG force graph**, **broken-link quick-create & orphan Vault Doctor**, **cross-note todo aggregator**, and a token-budgeted compiler with a **local secret/token/PEM & optional PII redaction shield** (export `Context Pack`, `SKILL.md` / `AGENTS.md`, `Deep Research Brief`, or Sprint Plan), wired straight to `/synth`.
+- **🎬 16:9 Slide Deck Cinema & `.slides.html` Export (`Ctrl+Shift+Enter`)**: Fence- and `$$`-math-aware splitter (`---` / `##`) with 6 themes, **`N` speaker teleprompter + timer**, **`G` overview grid**, **`L` laser spotlight**, **`🔊` offline TTS auto-advance narration**, and **zero-dependency standalone `.slides.html` export**, paired with `/slides`.
+
 ### 💻 Developers & Tech Doc Maintainers
 - **Multi-folder doc + code Q&A with enhanced Code Peek**: Bind multiple repos and doc folders at once. Toggle `</>` in the file tree to browse code and open **Code Peek** with **Source / Working Diff / History / Blame** tabs, **`ƒ` symbol jump**, Shift+Click line ranges, and **`🚀 IDE`** (`--goto file:line` in Cursor/VS Code).
 - **Native Diff & Git Workbench (`± Diff` / `Ctrl+Shift+D` / `Ctrl+Shift+G`)**: Works 100% offline with zero new dependencies — **Document/Tab/Clipboard/Two-Fence side-by-side & unified Diff**, **Git working tree staging/commit (auto-skips `.env*`, secrets & lockfiles)**, **cross-version `Base ↔ Target` history Diff with `.md` restore**, and **Repomix-style AI Context Pack (tree + symbol map + sanitized diff + token estimate)**.
@@ -124,7 +133,7 @@ Instead of cramming every button into one cluttered bar, VsMReader organizes AI 
 | **💻 Dev** | Code reading, review, doc sync | `🕵️ Agent` · `🧐 Review` · `🔄 Git Sync` · `🔍 Verify` |
 | **⭐ Custom** | Your pinned favorites (up to 8) | Pin any skill inside the **`⊞ Toolbox`** |
 
-> Open **`⊞`** to browse all **17 skills** (Reading / Writing & Visuals / Dev & Codebase / Knowledge Base). Heavy skills (`codeAgent`, `gitReview`, `viralPack`, `studyTutor`, `docAudit`, `svgChart`, `gitSync`, `wikiLinker`) are split into separate on-demand chunks so startup stays instant and disabled AI costs zero requests.
+> Open **`⊞`** to browse all **19 skills** (Reading / Writing & Visuals / Dev & Codebase / Knowledge Base). Heavy skills (`codeAgent`, `gitReview`, `viralPack`, `studyTutor`, `slideMaker`, `knowledgeSynth`, `docAudit`, `svgChart`, `gitSync`, `wikiLinker`) are split into separate on-demand chunks so startup stays instant and disabled AI costs zero requests.
 
 👉 **[Read the Full AI Assistant Guide (3-step setup & workflows)](docs/AI_GUIDE.md)**
 
@@ -140,6 +149,7 @@ Instead of cramming every button into one cluttered bar, VsMReader organizes AI 
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle tabs | `Ctrl+K` / `Ctrl+1`~`6` | Link / H1~H6 headings |
 | **`Ctrl+Wheel`** / **`Ctrl++`** / **`Ctrl+-`** / **`Ctrl+0`** | **Font zoom / Reset to 16px** | `Ctrl+F` / `Ctrl+Shift+F` | Find / Folder full-text search |
 | `Ctrl+Shift+D` / `Ctrl+Shift+G` | Open Diff & Git Workbench / Git sidebar | `Ctrl+Shift+M` / `Ctrl+Shift+L` | Creator Studio / All-Crowd Life Space |
+| **`Ctrl+Shift+P`** / **`F1`** | **Global Omnibar Command Palette** | **`Ctrl+Shift+K`** / **`Ctrl+Shift+Enter`** | **Knowledge Graph & Compiler / Slide Cinema** |
 | `Ctrl+Shift+E` / `Ctrl+P` | Export HTML / PDF print | `Alt+←` / `Alt+→` | Navigation back / forward |
 | `Ctrl+J` | Toggle AI panel (when enabled) | `Ctrl+Shift+A` / `Ctrl+Shift+V` / `Alt+\` | AI rewrite / Smart paste / Ghost text |
 
@@ -231,7 +241,7 @@ Run `VsMReader_*_x64-setup.exe` (no admin rights required) to install with a Sta
    - **Direct API or local Ollama**: pick DeepSeek / OpenAI / Anthropic / Ollama and enter your key & model (leave key blank for local Ollama).
 3. Click **`🔌 Test Connection`**, then press **`Ctrl+J`** (or click **`✨ AI Assistant`**).
 
-Supported slash commands: `/summary`, `/mindmap`, `/xray`, `/quiz`, `/tutor`, `/edit`, `/audit`, `/svg`, `/viral`, `/lens`, `/agent`, `/review`, `/verify`, `/git`, `/tools`, `/guide`, `/wikilink`, `/compact`. See the [Full AI Assistant Guide](docs/AI_GUIDE.md).
+Supported slash commands: `/summary`, `/mindmap`, `/xray`, `/quiz`, `/tutor`, `/edit`, `/audit`, `/svg`, `/slides`, `/viral`, `/lens`, `/agent`, `/review`, `/verify`, `/git`, `/tools`, `/guide`, `/wikilink`, `/synth`, `/compact`. See the [Full AI Assistant Guide](docs/AI_GUIDE.md).
 
 </details>
 
