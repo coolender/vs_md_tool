@@ -85,6 +85,7 @@ Click **`⊞`** to open the full toolbox across 4 categories (Reading / Writing 
 | **🧹 Audit** (`/audit [focus]`) | **Full-Doc Audit Radar**: catches typos, terminology drift & logic gaps | Paired with one-click Diff fixes |
 | **📊 SVG Chart** (`/svg [prompt]`) | Turns text/tables into theme-adaptive vector `<svg>` infocards | Also in selection popover (**`🖼 SVG图`**); lightbox zoom & 1-click insert |
 | **🎭 Lens** (`/lens`) | Reviews as **Architect / Newcomer / Chief Editor** | Catch blind spots before publishing |
+| **💰 Viral** (`/viral [xhs\|wechat\|video\|paid\|thread\|pitch] [note]`) | Rewrites docs into RedNote cards, WeChat articles, 90s video scripts, paid-column sales pages, Threads, or release pitches | Pairs with **`💰 Creator Studio` (`Ctrl+Shift+M`)** for 1080px PNG cards, multi-theme WeChat export & `<!-- paywall -->` splits; `pitch` attaches sanitized Git Diff |
 
 ### Dev & Codebase (Desktop Only)
 | Skill / Slash | What it does | Tip |

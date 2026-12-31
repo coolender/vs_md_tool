@@ -46,7 +46,7 @@ Grab the build for your OS from Releases — both mirrors host identical binarie
 | **Reading & Rich Tags** | Shiki / KaTeX / Mermaid / **multi-line `<svg>` figures** / foldable callouts / `:::containers` / `<think>` / footnotes / sanitized HTML | Often needs plugins or breaks on rich HTML | Minimal formatting |
 | **Anti-Loss Safety** | Per-tab undo stack + throttled auto-save + crash drafts + atomic writes + **3-way unsaved close dialog** | Varies | Easy to lose unsaved edits |
 | **Docs + Source Code** | File tree (with code peek toggle), Outline, `[[WikiLinks]]` + Backlinks, native Rust search, **Git sidebar & Diff Workbench (history/range/blame/AI context pack)**, **Code Peek** | Usually no native Git history diff | None |
-| **AI Workbench** | **Scene-based workbench (15 skills, lazy-loaded)** + Diff doc editing + **Read-only Code Agent** + **AI Code Review (`/review`)** + **Git Range → Doc Sync (`/git`)** | Single chat box or locked-in subscription | None |
+| **AI Workbench** | **Scene-based workbench (16 skills, lazy-loaded)** + Diff doc editing + **Read-only Code Agent** + **AI Code Review (`/review`)** + **Git Range → Doc Sync (`/git`)** + **Viral Monetization (`/viral`)** | Single chat box or locked-in subscription | None |
 
 ---
 
@@ -64,6 +64,11 @@ Grab the build for your OS from Releases — both mirrors host identical binarie
 - **Full-Doc Audit Radar (`/audit`)**: Scans typos, terminology drift, and logic gaps — paired with one-click Diff fixes.
 - **Text/Table → `<svg>` Vector Infocards (`/svg` & Selection `🖼 SVG图`)**: Generates theme-adaptive SVGs with lightbox zoom and one-click insertion into your doc.
 - **Smart WikiLink Weaver (`/wikilink`)**: Scans sibling notes and proposes `[[WikiLink]]` Diff patches, paired with the **Backlinks** sidebar for a lightweight local knowledge base.
+- **Creator & Monetization Studio (`💰 Studio` / `Ctrl+Shift+M`)**: **100% offline-capable, zero new dependencies, lazy-loaded chunk**:
+  - **📕 Social Card PNGs**: 5 themes × 3 ratios (`3:4` / `4:5` / `9:16`), fence-aware auto-pagination, one-click copy or batch export of **1080px crisp PNGs** (with Cover & QR CTA tail card).
+  - **💚 Multi-Theme WeChat Typesetting**: 4 inline CSS themes + automatic external-link-to-footnote conversion + reading-time banner + creator brand card & QR codes; also exports standalone **HTML landing pages** with brand cards.
+  - **🔒 Paid Column Paywall Splitter**: Splits cleanly at `<!-- paywall -->` or by ratio (never inside code fences), showing locked chapter/code counts in a ready-to-paste teaser.
+  - **📦 Custom Distribution (`brand.json`)**: Export `brand.json` next to `vsmreader.exe` so subscribers/clients automatically see your author card and paid column links.
 - **Write once, export anywhere**: Standalone **HTML**, **PDF print**, zero-dependency **Word (`.docx`)**, and **WeChat MP rich-text copy**.
 
 ### 💻 Developers & Tech Doc Maintainers
@@ -88,7 +93,7 @@ Instead of cramming every button into one cluttered bar, VsMReader organizes AI 
 | **💻 Dev** | Code reading, review, doc sync | `🕵️ Agent` · `🧐 Review` · `🔄 Git Sync` · `🔍 Verify` |
 | **⭐ Custom** | Your pinned favorites (up to 8) | Pin any skill inside the **`⊞ Toolbox`** |
 
-> Open **`⊞`** to browse all **15 skills** (Reading / Writing & Visuals / Dev & Codebase / Knowledge Base). Heavy skills (`codeAgent`, `gitReview`, `docAudit`, `svgChart`, `gitSync`, `wikiLinker`) are split into separate on-demand chunks so startup stays instant and disabled AI costs zero requests.
+> Open **`⊞`** to browse all **16 skills** (Reading / Writing & Visuals / Dev & Codebase / Knowledge Base). Heavy skills (`codeAgent`, `gitReview`, `viralPack`, `docAudit`, `svgChart`, `gitSync`, `wikiLinker`) are split into separate on-demand chunks so startup stays instant and disabled AI costs zero requests.
 
 👉 **[Read the Full AI Assistant Guide (3-step setup & workflows)](docs/AI_GUIDE.md)**
 
@@ -103,9 +108,9 @@ Instead of cramming every button into one cluttered bar, VsMReader organizes AI 
 | `Ctrl+W` / `Ctrl+Shift+T` | Close tab / Reopen closed tab (Table in editor) | `Ctrl+I` / `` Ctrl+` `` / `Ctrl+Shift+H` | Italic / Code / `==Highlight==` |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle tabs | `Ctrl+K` / `Ctrl+1`~`6` | Link / H1~H6 headings |
 | **`Ctrl+Wheel`** / **`Ctrl++`** / **`Ctrl+-`** / **`Ctrl+0`** | **Font zoom / Reset to 16px** | `Ctrl+F` / `Ctrl+Shift+F` | Find / Folder full-text search |
-| `Ctrl+Shift+D` / `Ctrl+Shift+G` | Open Diff & Git Workbench / Git sidebar | `Alt+←` / `Alt+→` | Navigation back / forward |
-| `Ctrl+Shift+E` / `Ctrl+P` | Export HTML / PDF print | `Ctrl+J` | Toggle AI panel (when enabled) |
-| `Ctrl+Shift+A` / `Ctrl+Shift+V` / `Alt+\` | AI rewrite / Smart paste / Ghost text | | |
+| `Ctrl+Shift+D` / `Ctrl+Shift+G` | Open Diff & Git Workbench / Git sidebar | `Ctrl+Shift+M` | Open Creator & Monetization Studio |
+| `Ctrl+Shift+E` / `Ctrl+P` | Export HTML / PDF print | `Alt+←` / `Alt+→` | Navigation back / forward |
+| `Ctrl+J` | Toggle AI panel (when enabled) | `Ctrl+Shift+A` / `Ctrl+Shift+V` / `Alt+\` | AI rewrite / Smart paste / Ghost text |
 
 > On macOS, `Ctrl` maps to `Cmd`.
 
@@ -195,7 +200,7 @@ Run `VsMReader_*_x64-setup.exe` (no admin rights required) to install with a Sta
    - **Direct API or local Ollama**: pick DeepSeek / OpenAI / Anthropic / Ollama and enter your key & model (leave key blank for local Ollama).
 3. Click **`🔌 Test Connection`**, then press **`Ctrl+J`** (or click **`✨ AI Assistant`**).
 
-Supported slash commands: `/summary`, `/mindmap`, `/xray`, `/quiz`, `/edit`, `/audit`, `/svg`, `/lens`, `/agent`, `/verify`, `/git`, `/tools`, `/guide`, `/wikilink`, `/compact`. See the [Full AI Assistant Guide](docs/AI_GUIDE.md).
+Supported slash commands: `/summary`, `/mindmap`, `/xray`, `/quiz`, `/edit`, `/audit`, `/svg`, `/viral`, `/lens`, `/agent`, `/review`, `/verify`, `/git`, `/tools`, `/guide`, `/wikilink`, `/compact`. See the [Full AI Assistant Guide](docs/AI_GUIDE.md).
 
 </details>
 
@@ -233,6 +238,13 @@ pnpm tauri build    # Production build (Windows portable exe + NSIS installer; m
 </details>
 
 ---
+
+## ❤️ Support & Commercial
+
+If VsMReader saves you time or helps power your publishing workflow, please consider starring or sharing:
+- **GitHub**: [coolender/vs_md_tool](https://github.com/coolender/vs_md_tool)
+- **Gitee Mirror**: [coolender/vs_md_tool](https://gitee.com/coolender/vs_md_tool)
+- **Custom Editions & Partnerships**: Branded distributions (`brand.json` preloading), custom creator templates, and workflow consulting are welcome via GitHub/Gitee Issues.
 
 ## 🛠️ Tech Stack
 
