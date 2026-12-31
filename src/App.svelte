@@ -65,6 +65,11 @@
     refreshActiveGitInfo,
     openDocDiffWorkbench,
   } from "./lib/code/gitClient.ts";
+  import {
+    publishStudioState,
+    loadCreatorProfile,
+    openPublishStudio,
+  } from "./lib/monetize/profile.ts";
   import type { AiPanelMode } from "./lib/ai/types.ts";
   import Lightbox, { type LightboxItem } from "./lib/components/Lightbox.svelte";
   import { get } from "svelte/store";
@@ -128,6 +133,7 @@
     void loadSettings();
     void loadThemePrefs();
     void loadBookmarks();
+    void loadCreatorProfile();
     void loadAiConfig().then(() => clampAiFloatRect());
     setupCloseGuard();
     setupShortcuts();
@@ -349,6 +355,12 @@
           if (e.shiftKey && isTauri && !isMobile) {
             e.preventDefault();
             openDocDiffWorkbench();
+          }
+          break;
+        case "m":
+          if (e.shiftKey) {
+            e.preventDefault();
+            openPublishStudio("cards");
           }
           break;
         case "g":
@@ -1358,6 +1370,19 @@
   {#if $diffWorkbenchState}
     {#await import("./lib/components/DiffWorkbenchModal.svelte") then { default: DiffWorkbenchModal }}
       <DiffWorkbenchModal />
+    {/await}
+  {/if}
+
+  {#if $publishStudioState}
+    {#await import("./lib/components/PublishStudioModal.svelte") then { default: PublishStudioModal }}
+      <PublishStudioModal
+        getPreviewContainer={() => editorPaneRef?.getPreviewContainer?.() ?? null}
+        onInsertText={(snippet) => {
+          const cur = $doc.content;
+          const sep = cur.endsWith("\n") ? "" : "\n";
+          applyAiDocEdit(`${cur}${sep}${snippet}`);
+        }}
+      />
     {/await}
   {/if}
 </div>

@@ -48,6 +48,11 @@ const zh: Dict = {
   "toolbar.fontZoomReset": "重置字号为 16px (Ctrl+0)",
   "toolbar.diff": "± Diff",
   "toolbar.diff.title": "打开 Diff 与 Git 工作台 (Ctrl+Shift+D)",
+  "toolbar.monetize": "💰 工坊",
+  "toolbar.monetize.title": "打开创作者变现工坊 (Ctrl+Shift+M)",
+  "toolbar.studio.open": "💰 创作者变现工坊 (Ctrl+Shift+M)",
+  "toolbar.studio.cards": "📕 生成小红书 / 社交套图 (PNG)",
+  "toolbar.studio.paywall": "🔒 知识付费试读截断",
 
   // tab
   "tab.close": "关闭",
@@ -240,6 +245,11 @@ const en: Dict = {
   "toolbar.fontZoomReset": "Reset font size to 16px (Ctrl+0)",
   "toolbar.diff": "± Diff",
   "toolbar.diff.title": "Open Diff & Git Workbench (Ctrl+Shift+D)",
+  "toolbar.monetize": "💰 Studio",
+  "toolbar.monetize.title": "Open Creator & Monetization Studio (Ctrl+Shift+M)",
+  "toolbar.studio.open": "💰 Creator Studio (Ctrl+Shift+M)",
+  "toolbar.studio.cards": "📕 Export Social Card PNGs",
+  "toolbar.studio.paywall": "🔒 Paid Column Paywall Split",
 
   // tab
   "tab.close": "Close",

@@ -7,9 +7,12 @@
  *   - KaTeX：保留 HTML 结构，内联 KaTeX 样式（从已加载的 <style> 取）
  *   - Mermaid：导出为内联 SVG（若已渲染）或源码块
  */
+import { get } from "svelte/store";
 import { renderHtml } from "./render.ts";
 import { theme } from "../theme/theme.ts";
 import { isMobile, isTauri, saveAsFile } from "../tauri/fs.ts";
+import { creatorProfile, type CreatorProfile } from "../monetize/profile.ts";
+import { buildHtmlLandingBrandSection } from "../monetize/paywallAndWechat.ts";
 
 /** 抓取当前文档已渲染的 prose 容器 HTML（保留已渲染的 Mermaid SVG 与 Shiki 样式，清理交互工具条与查找高亮） */
 export async function captureProseHtml(
@@ -155,8 +158,14 @@ export async function exportHtml(
   src: string,
   defaultName: string,
   renderedContainer?: HTMLElement | null,
+  opts?: { includeBrandCard?: boolean; profile?: CreatorProfile },
 ): Promise<string | null> {
   const body = await captureProseHtml(src, renderedContainer);
+  const prof = opts?.profile ?? get(creatorProfile);
+  const brandSection =
+    (opts?.includeBrandCard ?? prof.appendBrandToHtml)
+      ? buildHtmlLandingBrandSection(prof)
+      : "";
   const css = inlineCss();
   const fontV = fontVars();
   const html = `<!doctype html>
@@ -173,6 +182,7 @@ ${css}
 <body>
 <div class="reading-col prose">
 ${body}
+${brandSection}
 </div>
 </body>
 </html>`;

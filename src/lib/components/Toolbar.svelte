@@ -21,6 +21,7 @@
   import { canGoBack, canGoForward } from "../stores/navHistory.ts";
   import { aiConfig, aiPanelOpen, settingsModalRequest } from "../ai/store.ts";
   import { openDocDiffWorkbench } from "../code/gitClient.ts";
+  import { openPublishStudio } from "../monetize/profile.ts";
   import AiSettingsSection from "../ai/AiSettingsSection.svelte";
   import Bookmarks from "./Bookmarks.svelte";
 
@@ -283,6 +284,36 @@
           <button class="open-menu-item" role="menuitem" on:click={handleCopyWechat}>
             <span class="open-menu-name">{$t("toolbar.copyWechat")}</span>
           </button>
+          <button
+            class="open-menu-item"
+            role="menuitem"
+            on:click={() => {
+              showExportMenu = false;
+              openPublishStudio("cards");
+            }}
+          >
+            <span class="open-menu-name">{$t("toolbar.studio.cards")}</span>
+          </button>
+          <button
+            class="open-menu-item"
+            role="menuitem"
+            on:click={() => {
+              showExportMenu = false;
+              openPublishStudio("paywall");
+            }}
+          >
+            <span class="open-menu-name">{$t("toolbar.studio.paywall")}</span>
+          </button>
+          <button
+            class="open-menu-item"
+            role="menuitem"
+            on:click={() => {
+              showExportMenu = false;
+              openPublishStudio("wechat");
+            }}
+          >
+            <span class="open-menu-name">{$t("toolbar.studio.open")}</span>
+          </button>
         </div>
       {/if}
     </div>
@@ -351,6 +382,12 @@
       {$settings.locale === "zh" ? "中" : "En"}
     </button>
     <Bookmarks />
+    <button
+      type="button"
+      class="btn"
+      on:click={() => openPublishStudio("cards")}
+      title={tr("toolbar.monetize.title")}
+    >{$t("toolbar.monetize")}</button>
     {#if isTauri && !isMobile}
       <button
         type="button"
