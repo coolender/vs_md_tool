@@ -186,6 +186,12 @@
     updateSettings({ locale: $settings.locale === "zh" ? "en" : "zh" });
   }
 
+  function splitIconText(label: string): [string, string] {
+    const idx = label.indexOf(" ");
+    if (idx <= 0) return [label, ""];
+    return [label.slice(0, idx), label.slice(idx + 1).trim()];
+  }
+
   // —— .md 文件关联（绿色版主动注册，不自动写注册表）——
   let mdAssocState: "unknown" | "registered" | "not" = "unknown";
   let assocBusy = false;
@@ -405,35 +411,35 @@
     >⌘</button>
     <button
       type="button"
-      class="btn"
+      class="btn studio-btn"
       on:click={() => openBrainHub("graph")}
       title={tr("toolbar.brain.title")}
-    >{$t("toolbar.brain")}</button>
+    ><span class="btn-ico">{splitIconText($t("toolbar.brain"))[0]}</span>{#if splitIconText($t("toolbar.brain"))[1]}<span class="btn-lbl">{splitIconText($t("toolbar.brain"))[1]}</span>{/if}</button>
     <button
       type="button"
-      class="btn"
+      class="btn studio-btn"
       on:click={() => openSlideDeck()}
       title={tr("toolbar.slides.title")}
-    >{$t("toolbar.slides")}</button>
+    ><span class="btn-ico">{splitIconText($t("toolbar.slides"))[0]}</span>{#if splitIconText($t("toolbar.slides"))[1]}<span class="btn-lbl">{splitIconText($t("toolbar.slides"))[1]}</span>{/if}</button>
     <button
       type="button"
-      class="btn"
+      class="btn studio-btn"
       on:click={() => openPersonaStudio("templates")}
       title={tr("toolbar.persona.title")}
-    >{$t("toolbar.persona")}</button>
+    ><span class="btn-ico">{splitIconText($t("toolbar.persona"))[0]}</span>{#if splitIconText($t("toolbar.persona"))[1]}<span class="btn-lbl">{splitIconText($t("toolbar.persona"))[1]}</span>{/if}</button>
     <button
       type="button"
-      class="btn"
+      class="btn studio-btn"
       on:click={() => openPublishStudio("cards")}
       title={tr("toolbar.monetize.title")}
-    >{$t("toolbar.monetize")}</button>
+    ><span class="btn-ico">{splitIconText($t("toolbar.monetize"))[0]}</span>{#if splitIconText($t("toolbar.monetize"))[1]}<span class="btn-lbl">{splitIconText($t("toolbar.monetize"))[1]}</span>{/if}</button>
     {#if isTauri && !isMobile}
       <button
         type="button"
-        class="btn"
+        class="btn studio-btn"
         on:click={() => openDocDiffWorkbench()}
         title={tr("toolbar.diff.title")}
-      >{$t("toolbar.diff")}</button>
+      ><span class="btn-ico">{splitIconText($t("toolbar.diff"))[0]}</span>{#if splitIconText($t("toolbar.diff"))[1]}<span class="btn-lbl">{splitIconText($t("toolbar.diff"))[1]}</span>{/if}</button>
     {/if}
     {#if $aiConfig.enabled}
       <button
@@ -548,9 +554,9 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 0.5rem;
+    gap: 0.35rem;
     height: var(--titlebar-h);
-    padding: 0 0.6rem;
+    padding: 0 0.45rem;
     background: var(--bg);
     border-bottom: 1px solid var(--border-soft);
     flex-shrink: 0;
@@ -558,17 +564,21 @@
   .group {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 3px;
+    flex-shrink: 0;
+    white-space: nowrap;
   }
   .btn {
-    height: 30px;
-    padding: 0 0.75rem;
+    height: 28px;
+    padding: 0 0.46rem;
     border-radius: var(--radius-sm);
     color: var(--fg);
-    font-size: 13px;
+    font-size: 12px;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 3px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .btn:hover {
     background: var(--bg-soft);
@@ -582,10 +592,26 @@
     filter: brightness(1.08);
   }
   .btn.icon {
-    width: 30px;
+    width: 26px;
+    height: 26px;
     padding: 0;
     justify-content: center;
-    font-size: 16px;
+    font-size: 14.5px;
+  }
+  .studio-btn {
+    padding: 0 0.44rem;
+    font-size: 11.8px;
+    border: 1px solid transparent;
+  }
+  .studio-btn:hover {
+    border-color: var(--border-soft);
+  }
+  .btn-ico {
+    font-size: 12.5px;
+    line-height: 1;
+  }
+  .btn-lbl {
+    line-height: 1;
   }
   .btn.assoc {
     padding: 0 0.55rem;
@@ -694,14 +720,15 @@
     white-space: nowrap;
   }
   .title {
-    flex: 1;
+    flex: 1 1 40px;
+    min-width: 0;
     text-align: center;
-    font-size: 13px;
+    font-size: 12.5px;
     color: var(--fg-soft);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    padding: 0 0.5rem;
+    padding: 0 0.35rem;
   }
   .dirty {
     color: var(--accent);
@@ -712,14 +739,31 @@
     background: var(--bg-soft);
     border-radius: var(--radius-sm);
     padding: 2px;
-    gap: 2px;
+    gap: 1px;
+    flex-shrink: 0;
+    white-space: nowrap;
   }
   .seg {
-    height: 26px;
-    padding: 0 0.7rem;
+    height: 24px;
+    padding: 0 0.46rem;
     border-radius: 4px;
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--fg-soft);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  @media (max-width: 1180px) {
+    .studio-btn .btn-lbl {
+      display: none;
+    }
+    .studio-btn {
+      padding: 0 0.36rem;
+    }
+  }
+  @media (max-width: 1020px) {
+    .title {
+      display: none;
+    }
   }
   .seg:hover {
     color: var(--fg);
