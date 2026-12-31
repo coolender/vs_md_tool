@@ -122,6 +122,16 @@ export const AI_SKILLS: AiSkillDef[] = [
     desc: "切换挑刺架构师 / 新人读者 / 精简主编视角审稿",
     category: "write",
   },
+  {
+    id: "viralPack",
+    name: "爆款变现",
+    shortLabel: "💰 变现",
+    icon: "💰",
+    slash: "/viral",
+    usage: "/viral [xhs|wechat|video|paid|thread|pitch] [要求]",
+    desc: "一键改写小红书图文、公众号爆文、短视频脚本与付费专栏售卖页",
+    category: "write",
+  },
 
   // 研发与代码库
   {

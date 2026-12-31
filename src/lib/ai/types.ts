@@ -215,6 +215,7 @@ export interface AiActionDispatch {
     | "codeAgent"
     | "gitSync"
     | "gitReview"
+    | "viralPack"
     | "wikiLinker"
     | "explain"
     | "translate"
@@ -228,6 +229,7 @@ export interface AiActionDispatch {
   selection?: string;
   prompt?: string;
   lens?: "architect" | "newbie" | "editor";
+  channel?: string;
 }
 
 export interface DocAiSession {

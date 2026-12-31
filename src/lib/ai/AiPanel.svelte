@@ -254,6 +254,7 @@
     { cmd: "/edit", usage: "/edit <修改指令>", desc: "生成可预览 Diff 并直接修改文档" },
     { cmd: "/audit", usage: "/audit [重点方向]", desc: "全文审校体检，逐条一键修复" },
     { cmd: "/svg", usage: "/svg [图表说明]", desc: "文字/表格转纯矢量 SVG 图表" },
+    { cmd: "/viral", usage: "/viral [xhs|wechat|video|paid|thread|pitch] [要求]", desc: "一键改写多平台爆款文案与知识付费售卖页" },
     { cmd: "/agent", usage: "/agent <技术问题>", desc: "只读多步深潜检索关联代码库" },
     { cmd: "/review", usage: "/review [commit|base..target] [重点]", desc: "基于脱敏 Git Diff 进行 AI 代码走查" },
     { cmd: "/git", usage: "/git [base..target] [同步说明]", desc: "只读分析 Git 变更（支持版本区间）并同步更新文档" },
@@ -1160,6 +1161,53 @@
     }
   }
 
+  async function runViralPackSkill(rawArg?: string, forcedChannel?: string) {
+    if (streaming) return;
+    panelTab = "chat";
+    const [{ buildViralMatrixPrompt, parseViralChannel, VIRAL_CHANNELS }, { creatorProfile }, { get }] =
+      await Promise.all([
+        import("./skills/monetize.ts"),
+        import("../monetize/profile.ts"),
+        import("svelte/store"),
+      ]);
+    const trimmed = rawArg?.trim() ?? "";
+    let channel = forcedChannel ? parseViralChannel(forcedChannel) : parseViralChannel("all");
+    let extra = trimmed;
+    if (!forcedChannel && trimmed) {
+      const firstSpace = trimmed.search(/\s/);
+      const firstTok = firstSpace > 0 ? trimmed.slice(0, firstSpace) : trimmed;
+      const parsed = parseViralChannel(firstTok);
+      if (parsed !== "all" || ["all", "matrix", "全平台"].includes(firstTok.toLowerCase())) {
+        channel = parsed;
+        extra = firstSpace > 0 ? trimmed.slice(firstSpace + 1).trim() : "";
+      }
+    }
+    let gitDiff = "";
+    if (channel === "pitch" && isTauri) {
+      const targetDir = selectedToolWorkDir || linkedRepos[0] || docDir($doc.path) || "";
+      if (targetDir) {
+        try {
+          const { fetchGitDiffSummary } = await import("./skills/gitSync.ts");
+          const g = await fetchGitDiffSummary(targetDir, 10_000);
+          gitDiff = g.diff_patch || "";
+        } catch {
+          /* non-git repo is ok */
+        }
+      }
+    }
+    const meta = VIRAL_CHANNELS.find((c) => c.id === channel) ?? VIRAL_CHANNELS[VIRAL_CHANNELS.length - 1];
+    const prompt = buildViralMatrixPrompt({
+      channel,
+      docContent: $doc.content,
+      docPath: $doc.path,
+      profile: get(creatorProfile),
+      gitDiff,
+      instruction: extra || undefined,
+    });
+    const title = `${meta.icon} 爆款变现 · ${meta.shortLabel}${extra ? `：${extra}` : ""}`;
+    await sendChat(title, prompt, { skipContext: true });
+  }
+
   async function runWikiLinkerSkill() {
     if (streaming) return;
     if (!$doc.path || !isTauri) {
@@ -1435,6 +1483,10 @@
       case "wikiLinker":
         void runWikiLinkerSkill();
         break;
+      case "viralPack":
+        void runViralPackSkill(inputText.trim() || undefined);
+        if (inputText.trim()) inputText = "";
+        break;
     }
   }
 
@@ -1691,6 +1743,7 @@
         "- `/edit <指令>`：生成可预览 Diff 并直接改写文档",
         "- `/audit [重点]`：全文 AI 审校体检并逐条一键修复",
         "- `/svg [说明]`：文字/表格转化为自适应纯矢量 SVG 图表",
+        "- `/viral [xhs|wechat|video|paid|thread|pitch] [要求]`：多平台爆款裂变与知识付费售卖页改写",
         "- `/agent <问题>`：只读多步深潜检索关联代码库（附真实行号）",
         "- `/review [commit|base..target] [重点]`：基于脱敏 Git Diff 进行只读 AI 代码走查",
         "- `/git [base..target] [说明]`：只读分析 Git 变更并同步更新文档",
@@ -1735,6 +1788,9 @@
         break;
       case "wikiLinker":
         await runWikiLinkerSkill();
+        break;
+      case "viralPack":
+        await runViralPackSkill(act.prompt, act.channel);
         break;
       case "explain":
         await sendChat(`💡 解释选中内容：\n> ${sel}`, `请结合当前文档上下文，通俗清晰地解释下面这段内容（如含公式或代码请逐步拆解）：\n\n${sel}`);
@@ -2307,6 +2363,7 @@
       }
       if (cmd === "audit") { void runDocAuditSkill(arg || undefined); return; }
       if (cmd === "svg") { void runSvgChartSkill(arg || undefined, editSelection || undefined); editSelection = ""; return; }
+      if (cmd === "viral") { void runViralPackSkill(arg || undefined); return; }
       if (cmd === "agent") { void runCodeAgentSkill(arg || undefined); return; }
       if (cmd === "review") { void runGitReviewSkill(arg || undefined); return; }
       if (cmd === "git") { void runGitSyncSkill(arg || undefined); return; }
