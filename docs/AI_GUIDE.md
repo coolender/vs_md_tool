@@ -61,7 +61,7 @@ The scene bar keeps the workspace calm by showing just 4 context-relevant button
 | **✨ Auto** | Default mode | Linked repo → `Dev` · Split/Edit → `Write` · Read → `Read` |
 | **📖 Read** | Long specs, papers, study notes | `📝 Summary` · `🗺️ Mindmap` · `🖍️ X-Ray` · `🎯 Quiz` |
 | **✍️ Write** | Drafting, editing, visuals, review | `✏️ Edit Doc` · `🧹 Audit` · `📊 SVG Chart` · `🎭 Lens` |
-| **💻 Dev** | Code reading, verification, doc sync | `🕵️ Agent` · `🔍 Verify` · `🔄 Git Sync` · `🚀 Tools` |
+| **💻 Dev** | Code reading, review, doc sync | `🕵️ Agent` · `🧐 Review` · `🔄 Git Sync` · `🔍 Verify` |
 | **⭐ Custom** | Your pinned favorites (up to 8) | Pin any skill from **`⊞ Toolbox`** |
 
 Click **`⊞`** to open the full toolbox across 4 categories (Reading / Writing & Visuals / Dev & Codebase / Knowledge Base). The **5 heavy flagship skills** (`codeAgent`, `docAudit`, `svgChart`, `gitSync`, `wikiLinker`) are compiled into separate lazy-loaded chunks.
@@ -90,9 +90,10 @@ Click **`⊞`** to open the full toolbox across 4 categories (Reading / Writing 
 | Skill / Slash | What it does | Tip |
 |---|---|---|
 | **🕵️ Agent** (`/agent <question>`) | **Read-Only Code Deep-Dive Agent**: multi-step repo search with real line numbers | Strict path-traversal & file-allowlist guardrails |
+| **🧐 Review** (`/review [commit|base..target] [focus]`) | Read-only bug, security & performance review on sanitized Git Diffs | Also triggerable from the Diff Workbench |
 | **🔍 Verify** (`/verify`) | Cross-checks current doc claims against linked source directories | Flags stale APIs or mismatched behavior |
-| **🔄 Git Sync** (`/git [note]`) | Reads local Git diff summary & proposes Diff patches to sync docs | Rust backend skips `.env*`, secrets & lockfiles |
-| **🚀 Tools** (`/tools`) | Launches Claude Code / Codex / Gemini CLI / OpenCode / Cursor / VS Code | Defaults to **🔒 Read-Only Analysis Mode** |
+| **🔄 Git Sync** (`/git [base..target] [note]`) | Reads working tree or cross-version range Git Diff & proposes doc sync patches | Rust backend skips `.env*`, secrets & lockfiles |
+| **🚀 Tools** (`/tools`) | Launches Claude Code / Codex / Gemini CLI / OpenCode / Cursor / VS Code | Defaults to **🔒 Read-Only Analysis Mode**; `--goto` line jumps from Code Peek & Workbench |
 
 ### Knowledge Base (Desktop Only)
 | Skill / Slash | What it does | Tip |
@@ -108,7 +109,8 @@ Click **`⊞`** to open the full toolbox across 4 categories (Reading / Writing 
 
 1. Choose **Document Scope**: **Current Doc** (BM25 section recall on long docs), **Open Tabs**, or **Same Folder Docs**.
 2. Click **`📂 + 关联目录`** to bind multiple codebases or doc folders (the repo bar auto-hides when unused — toggle it anytime via **`📂 目录`**). Supports recent-dir reuse (`▾`), click-to-pause chips (`⏸`), and pinning specific **`@file`** items.
-3. Click any inline code path (`src/app.py`, `service.ts:42`, `#L18`) or `📎` source chip to open a highlighted, line-numbered **Code Peek** modal with search and **Ask AI**.
+3. Click any inline code path (`src/app.py`, `service.ts:42`, `#L18`) or `📎` source chip to open **Code Peek** (**Source / Working Diff / History / Blame**, **`ƒ` symbol jump**, `Shift+Click` line range references, **`🚀 IDE`**, and **Ask AI**).
+4. **AI Context Pack (`± Diff → 📦 AI Context Pack`)**: Bundles directory tree, symbol map, sanitized Git Diff, active Markdown doc, and selected source files with live token estimate — copy, open in a new tab, or send straight to AI chat.
 
 ---
 

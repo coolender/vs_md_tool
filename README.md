@@ -45,8 +45,8 @@ Grab the build for your OS from Releases — both mirrors host identical binarie
 | **Privacy & Offline-First** | **Local-first · Zero network calls** (AI UI isn't even loaded when off) | Often bundled with cloud sync/telemetry | Offline, but no knowledge base |
 | **Reading & Rich Tags** | Shiki / KaTeX / Mermaid / **multi-line `<svg>` figures** / foldable callouts / `:::containers` / `<think>` / footnotes / sanitized HTML | Often needs plugins or breaks on rich HTML | Minimal formatting |
 | **Anti-Loss Safety** | Per-tab undo stack + throttled auto-save + crash drafts + atomic writes + **3-way unsaved close dialog** | Varies | Easy to lose unsaved edits |
-| **Docs + Source Code** | File tree, Outline, `[[WikiLinks]]` + Backlinks, native Rust search, **click-to-peek Code Peek** | Usually doc-only | None |
-| **AI Workbench** | **Scene-based workbench (14 skills, heavy ones lazy-loaded)** + Diff doc editing + **Read-only Code Agent** + **Git Diff → Doc Sync** | Single chat box or locked-in subscription | None |
+| **Docs + Source Code** | File tree (with code peek toggle), Outline, `[[WikiLinks]]` + Backlinks, native Rust search, **Git sidebar & Diff Workbench (history/range/blame/AI context pack)**, **Code Peek** | Usually no native Git history diff | None |
+| **AI Workbench** | **Scene-based workbench (15 skills, lazy-loaded)** + Diff doc editing + **Read-only Code Agent** + **AI Code Review (`/review`)** + **Git Range → Doc Sync (`/git`)** | Single chat box or locked-in subscription | None |
 
 ---
 
@@ -67,9 +67,10 @@ Grab the build for your OS from Releases — both mirrors host identical binarie
 - **Write once, export anywhere**: Standalone **HTML**, **PDF print**, zero-dependency **Word (`.docx`)**, and **WeChat MP rich-text copy**.
 
 ### 💻 Developers & Tech Doc Maintainers
-- **Multi-folder doc + code Q&A with Code Peek**: Bind multiple repos and doc folders at once. Click inline paths (`src/app.py`, `service.ts:42`) or `📎` source chips to open a highlighted, line-numbered **Code Peek** modal without leaving VsMReader.
+- **Multi-folder doc + code Q&A with enhanced Code Peek**: Bind multiple repos and doc folders at once. Toggle `</>` in the file tree to browse code and open **Code Peek** with **Source / Working Diff / History / Blame** tabs, **`ƒ` symbol jump**, Shift+Click line ranges, and **`🚀 IDE`** (`--goto file:line` in Cursor/VS Code).
+- **Native Diff & Git Workbench (`± Diff` / `Ctrl+Shift+D` / `Ctrl+Shift+G`)**: Works 100% offline with zero new dependencies — **Document/Tab/Clipboard/Two-Fence side-by-side & unified Diff**, **Git working tree staging/commit (auto-skips `.env*`, secrets & lockfiles)**, **cross-version `Base ↔ Target` history Diff with `.md` restore**, and **Repomix-style AI Context Pack (tree + symbol map + sanitized diff + token estimate)**.
 - **Read-Only Code Deep-Dive Agent (`/agent`)**: Multi-step autonomous repo search citing real line numbers (protected by strict path-traversal guards, `list_workspace_files` allowlisting, and `.env`/secret skipping).
-- **Git Diff → Doc Sync (`/git`)**: Native Rust read-only `get_git_diff_summary` (automatically strips `.env*`, secrets, and lockfiles) to generate Diff patches keeping docs in sync with code changes.
+- **AI Code Review (`/review`) & Git Range → Doc Sync (`/git [base..target]`)**: Native Rust read-only `git_get_diff` / `get_git_diff_summary` (strips `.env*`, secrets, and lockfiles) to review working changes, commits, or ranges for bugs/security risks, generate Conventional Commits drafts, or sync technical docs via Diff patches.
 - **Multi-session AI tabs, `/compact`, & multiple floating windows**: Keep separate conversation threads per document, clear history, compress long context with **`/compact`**, and spawn **multiple independent floating AI windows** side by side.
 - **Works with your existing stack**: **CC Switch Live Follow (`⚡ 实时跟随`)** plus default **🔒 Read-Only Analysis Mode** handoff to Claude Code, Codex, Gemini CLI, OpenCode, Cursor, and VS Code.
 
@@ -84,10 +85,10 @@ Instead of cramming every button into one cluttered bar, VsMReader organizes AI 
 | **✨ Auto** | Default smart mode | Linked repo → `Dev` · Split/Edit → `Write` · Read → `Read` |
 | **📖 Read** | Long specs, papers, study notes | `📝 Summary` · `🗺️ Mindmap` · `🖍️ X-Ray` · `🎯 Quiz` |
 | **✍️ Write** | Drafting, editing, visuals, review | `✏️ Edit Doc` · `🧹 Audit` · `📊 SVG Chart` · `🎭 Lens` |
-| **💻 Dev** | Code reading, verification, doc sync | `🕵️ Agent` · `🔍 Verify` · `🔄 Git Sync` · `🚀 Tools` |
+| **💻 Dev** | Code reading, review, doc sync | `🕵️ Agent` · `🧐 Review` · `🔄 Git Sync` · `🔍 Verify` |
 | **⭐ Custom** | Your pinned favorites (up to 8) | Pin any skill inside the **`⊞ Toolbox`** |
 
-> Open **`⊞`** to browse all **14 skills** (Reading / Writing & Visuals / Dev & Codebase / Knowledge Base). The 5 heavy skills (`codeAgent`, `docAudit`, `svgChart`, `gitSync`, `wikiLinker`) are split into separate on-demand chunks so startup stays instant and disabled AI costs zero requests.
+> Open **`⊞`** to browse all **15 skills** (Reading / Writing & Visuals / Dev & Codebase / Knowledge Base). Heavy skills (`codeAgent`, `gitReview`, `docAudit`, `svgChart`, `gitSync`, `wikiLinker`) are split into separate on-demand chunks so startup stays instant and disabled AI costs zero requests.
 
 👉 **[Read the Full AI Assistant Guide (3-step setup & workflows)](docs/AI_GUIDE.md)**
 
@@ -102,8 +103,9 @@ Instead of cramming every button into one cluttered bar, VsMReader organizes AI 
 | `Ctrl+W` / `Ctrl+Shift+T` | Close tab / Reopen closed tab (Table in editor) | `Ctrl+I` / `` Ctrl+` `` / `Ctrl+Shift+H` | Italic / Code / `==Highlight==` |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle tabs | `Ctrl+K` / `Ctrl+1`~`6` | Link / H1~H6 headings |
 | **`Ctrl+Wheel`** / **`Ctrl++`** / **`Ctrl+-`** / **`Ctrl+0`** | **Font zoom / Reset to 16px** | `Ctrl+F` / `Ctrl+Shift+F` | Find / Folder full-text search |
-| `Alt+←` / `Alt+→` | Navigation back / forward | `Ctrl+Shift+E` / `Ctrl+P` | Export HTML / PDF print |
-| `Ctrl+J` | Toggle AI panel (when enabled) | `Ctrl+Shift+A` / `Ctrl+Shift+V` / `Alt+\` | AI rewrite / Smart paste / Ghost text |
+| `Ctrl+Shift+D` / `Ctrl+Shift+G` | Open Diff & Git Workbench / Git sidebar | `Alt+←` / `Alt+→` | Navigation back / forward |
+| `Ctrl+Shift+E` / `Ctrl+P` | Export HTML / PDF print | `Ctrl+J` | Toggle AI panel (when enabled) |
+| `Ctrl+Shift+A` / `Ctrl+Shift+V` / `Alt+\` | AI rewrite / Smart paste / Ghost text | | |
 
 > On macOS, `Ctrl` maps to `Cmd`.
 
