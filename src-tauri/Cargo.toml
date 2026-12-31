@@ -1,6 +1,6 @@
 [package]
 name = "vsmreader"
-version = "0.3.2"
+version = "0.4.0"
 description = "VsMReader - 轻量级 Markdown 阅读器"
 authors = ["coolender"]
 edition = "2021"
