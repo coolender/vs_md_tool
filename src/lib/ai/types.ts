@@ -214,6 +214,7 @@ export interface AiActionDispatch {
     | "docAudit"
     | "codeAgent"
     | "gitSync"
+    | "gitReview"
     | "wikiLinker"
     | "explain"
     | "translate"

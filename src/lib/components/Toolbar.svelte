@@ -20,6 +20,7 @@
   import { saveError } from "../stores/fileWatch.ts";
   import { canGoBack, canGoForward } from "../stores/navHistory.ts";
   import { aiConfig, aiPanelOpen, settingsModalRequest } from "../ai/store.ts";
+  import { openDocDiffWorkbench } from "../code/gitClient.ts";
   import AiSettingsSection from "../ai/AiSettingsSection.svelte";
   import Bookmarks from "./Bookmarks.svelte";
 
@@ -350,6 +351,14 @@
       {$settings.locale === "zh" ? "中" : "En"}
     </button>
     <Bookmarks />
+    {#if isTauri && !isMobile}
+      <button
+        type="button"
+        class="btn"
+        on:click={() => openDocDiffWorkbench()}
+        title={tr("toolbar.diff.title")}
+      >{$t("toolbar.diff")}</button>
+    {/if}
     {#if $aiConfig.enabled}
       <button
         class="btn ai-toggle {$aiPanelOpen ? 'active' : ''}"

@@ -153,8 +153,19 @@ export const AI_SKILLS: AiSkillDef[] = [
     shortLabel: "🔄 Git同步",
     icon: "🔄",
     slash: "/git",
-    usage: "/git [同步说明]",
-    desc: "只读分析 Git 变更并生成同步更新文档的 Diff 补丁",
+    usage: "/git [base..target] [说明]",
+    desc: "只读分析 Git 变更（支持跨版本范围）并生成同步文档 Diff 补丁",
+    category: "dev",
+    desktopOnly: true,
+  },
+  {
+    id: "gitReview",
+    name: "AI 代码走查",
+    shortLabel: "🧐 走查",
+    icon: "🧐",
+    slash: "/review",
+    usage: "/review [commit|base..target] [重点]",
+    desc: "基于安全脱敏 Git Diff 进行只读缺陷、安全与性能审查",
     category: "dev",
     desktopOnly: true,
   },
@@ -198,7 +209,7 @@ export const AI_SKILLS: AiSkillDef[] = [
 export const SCENE_PRESETS: Record<ResolvedAiScene, string[]> = {
   read: ["summary", "mindmap", "xray", "quiz"],
   write: ["editDoc", "docAudit", "svgChart", "lens"],
-  dev: ["codeAgent", "docVsCode", "gitSync", "codingTools"],
+  dev: ["codeAgent", "gitReview", "gitSync", "docVsCode"],
 };
 
 export function getSkillById(id: string): AiSkillDef | undefined {

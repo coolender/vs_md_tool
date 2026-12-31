@@ -14,6 +14,7 @@
   import PreviewFind from "./PreviewFind.svelte";
   import { aiConfig, aiPanelOpen, activeXRay, getActiveProfile, getLinkedReposForDoc } from "../ai/store.ts";
   import { openCodePeek, parseCodeReference } from "../ai/codePeek.ts";
+  import { diffScratchBase, openScratchDiffWorkbench } from "../code/gitClient.ts";
   import { completeAiChat, stripCodeFence } from "../ai/client.ts";
   import { buildMermaidFixPrompt, buildMermaidEditPrompt } from "../ai/presets.ts";
   import {
@@ -132,6 +133,17 @@
     });
     container.querySelectorAll<HTMLButtonElement>(".code-wrap-btn").forEach((btn) => {
       btn.title = tr("code.wrap");
+    });
+    const curBase = get(diffScratchBase);
+    container.querySelectorAll<HTMLButtonElement>(".code-compare-btn").forEach((btn) => {
+      const blk = btn.closest(".code-block");
+      const lang = blk?.getAttribute("data-lang") || "text";
+      const line = blk?.getAttribute("data-line") || "";
+      const lbl = `${lang}${line ? ` L${Number(line) + 1}` : ""}`;
+      const isActive = Boolean(curBase && curBase.label === lbl);
+      btn.classList.toggle("active", isActive);
+      btn.textContent = isActive ? "A✓" : "±";
+      btn.title = curBase && !isActive ? tr("code.comparePickB", curBase.label) : tr("code.compare");
     });
 
     decorateInlineCodeRefs(container);
@@ -498,6 +510,40 @@
       if (block) {
         const wrapped = block.classList.toggle("wrapped");
         wrapBtn.classList.toggle("active", wrapped);
+      }
+      return;
+    }
+
+    const compareBtn = target.closest(".code-compare-btn") as HTMLButtonElement | null;
+    if (compareBtn) {
+      e.preventDefault();
+      const block = compareBtn.closest(".code-block");
+      const code = block?.querySelector("pre code, pre")?.textContent ?? "";
+      const lang = block?.getAttribute("data-lang") || "text";
+      const lineAttr = block?.getAttribute("data-line");
+      const label = `${lang}${lineAttr ? ` L${Number(lineAttr) + 1}` : ""}`;
+      const prev = get(diffScratchBase);
+      if (!prev) {
+        diffScratchBase.set({ label, content: code, lang });
+        compareBtn.classList.add("active");
+        compareBtn.textContent = "A✓";
+        compareBtn.title = tr("code.compareClear");
+        container?.querySelectorAll<HTMLButtonElement>(".code-compare-btn").forEach((b) => {
+          if (b !== compareBtn) b.title = tr("code.comparePickB", label);
+        });
+      } else if (prev.label === label && prev.content === code) {
+        diffScratchBase.set(null);
+        compareBtn.classList.remove("active");
+        compareBtn.textContent = "±";
+        compareBtn.title = tr("code.compare");
+      } else {
+        diffScratchBase.set(null);
+        container?.querySelectorAll<HTMLButtonElement>(".code-compare-btn").forEach((b) => {
+          b.classList.remove("active");
+          b.textContent = "±";
+          b.title = tr("code.compare");
+        });
+        openScratchDiffWorkbench(prev.label, prev.content, label, code, lang);
       }
       return;
     }

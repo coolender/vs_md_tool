@@ -8,6 +8,7 @@ import { calloutAndFrontmatterPlugin } from "./calloutPlugin.ts";
 import { wikiLinkPlugin } from "./wikiLinkPlugin.ts";
 import { richTagsPlugin } from "./richTagsPlugin.ts";
 import { mathPlugin } from "./mathPlugin.ts";
+import { countFenceDiffStats } from "../code/diffEngine.ts";
 
 /**
  * Markdown 解析器（单例）。
@@ -41,6 +42,7 @@ const LANGS = [
   "markdown",
   "shell",
   "docker",
+  "toml",
   "diff",
 ];
 
@@ -239,7 +241,14 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   }
   const lang = info.split(/\s+/)[0] || "";
   const preHtml = defaultFence(tokens, idx, options, env, self);
-  return `<div class="code-block" data-lang="${escapeAttr(lang)}"${lineAttr}><div class="code-toolbar"><span class="code-lang">${escapeHtml(lang || "text")}</span><div class="code-actions"><button type="button" class="code-btn code-wrap-btn" title="Wrap">↩</button><button type="button" class="code-btn code-copy-btn" title="Copy">Copy</button></div></div>${preHtml}</div>`;
+  let diffStatHtml = "";
+  if (lang === "diff" || lang === "patch") {
+    const { additions, deletions } = countFenceDiffStats(token.content);
+    if (additions > 0 || deletions > 0) {
+      diffStatHtml = `<span class="code-diff-stat"><span class="add">+${additions}</span><span class="del">-${deletions}</span></span>`;
+    }
+  }
+  return `<div class="code-block" data-lang="${escapeAttr(lang)}"${lineAttr}><div class="code-toolbar"><span class="code-lang">${escapeHtml(lang || "text")}</span>${diffStatHtml}<div class="code-actions"><button type="button" class="code-btn code-compare-btn" title="Compare">±</button><button type="button" class="code-btn code-wrap-btn" title="Wrap">↩</button><button type="button" class="code-btn code-copy-btn" title="Copy">Copy</button></div></div>${preHtml}</div>`;
 };
 
 export { md };

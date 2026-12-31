@@ -59,7 +59,12 @@
   import { scheduleAutoSave } from "./lib/stores/fileWatch.ts";
   import { setContent, findTabByPath } from "./lib/stores/doc.ts";
   import { parseLocalHref, resolveLocalPath } from "./lib/utils.ts";
-  import { codePeekTarget } from "./lib/ai/codePeek.ts";
+  import { codePeekTarget, isCodeFilePath, openCodePeek } from "./lib/ai/codePeek.ts";
+  import {
+    diffWorkbenchState,
+    refreshActiveGitInfo,
+    openDocDiffWorkbench,
+  } from "./lib/code/gitClient.ts";
   import type { AiPanelMode } from "./lib/ai/types.ts";
   import Lightbox, { type LightboxItem } from "./lib/components/Lightbox.svelte";
   import { get } from "svelte/store";
@@ -179,6 +184,18 @@
   $: if ($theme !== lastTheme) {
     lastTheme = $theme;
     void resetMermaidTheme();
+  }
+
+  // 文档路径变化 -> 刷新 Git 仓库状态（仅桌面端）
+  let lastGitDocPath: string | null | undefined = undefined;
+  function docDirPath(p: string | null): string | null {
+    if (!p) return null;
+    const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
+    return i > 0 ? p.slice(0, i) : null;
+  }
+  $: if (isTauri && !isMobile && $doc.path !== lastGitDocPath) {
+    lastGitDocPath = $doc.path;
+    void refreshActiveGitInfo(docDirPath($doc.path));
   }
 
   function toggleSidebar() {
@@ -327,6 +344,22 @@
         case "p":
           e.preventDefault();
           await handlePrintPdf();
+          break;
+        case "d":
+          if (e.shiftKey && isTauri && !isMobile) {
+            e.preventDefault();
+            openDocDiffWorkbench();
+          }
+          break;
+        case "g":
+          if (e.shiftKey && isTauri && !isMobile) {
+            e.preventDefault();
+            if (!$settings.sidebarVisible) {
+              updateSettings({ sidebarVisible: true });
+              await tick();
+            }
+            await sidebarRef?.openGitTab?.();
+          }
           break;
         case "f":
           if (e.shiftKey) {
@@ -522,6 +555,9 @@
       if (saved) {
         markSaved(saved);
         pushRecent(saved);
+        if (isTauri && !isMobile) {
+          void refreshActiveGitInfo(docDirPath(saved));
+        }
       }
     } catch (e) {
       alert(tr("dialog.saveFailed") + String(e));
@@ -535,6 +571,9 @@
       if (saved) {
         markSaved(saved);
         pushRecent(saved);
+        if (isTauri && !isMobile) {
+          void refreshActiveGitInfo(docDirPath(saved));
+        }
       }
     } catch (e) {
       alert(tr("dialog.saveAsFailed") + String(e));
@@ -709,6 +748,11 @@
 
   // 目录全文搜索 / 测验 / 伴生批注点击直达文件某行
   async function jumpToFileLine(path: string, line0: number) {
+    if (isTauri && !isMobile && isCodeFilePath(path)) {
+      const ref = line0 >= 0 ? `${path}#L${line0 + 1}` : path;
+      await openCodePeek(ref, $doc.path, docDirPath($doc.path) ? [docDirPath($doc.path)!] : []);
+      return;
+    }
     const existing = findTabByPath(path);
     if (existing) {
       switchTab(existing.id);
@@ -1301,7 +1345,19 @@
 
   {#if $codePeekTarget}
     {#await import("./lib/components/CodePeekModal.svelte") then { default: CodePeekModal }}
-      <CodePeekModal />
+      <CodePeekModal
+        onInsertText={(refText) => {
+          const cur = $doc.content;
+          const sep = cur.endsWith("\n") ? "" : "\n";
+          applyAiDocEdit(`${cur}${sep}${refText}\n`);
+        }}
+      />
+    {/await}
+  {/if}
+
+  {#if $diffWorkbenchState}
+    {#await import("./lib/components/DiffWorkbenchModal.svelte") then { default: DiffWorkbenchModal }}
+      <DiffWorkbenchModal />
     {/await}
   {/if}
 </div>

@@ -4,19 +4,27 @@
   import Outline from "./Outline.svelte";
   import GlobalSearch from "./GlobalSearch.svelte";
   import Backlinks from "./Backlinks.svelte";
+  import GitSidebar from "./GitSidebar.svelte";
+  import { isTauri, isMobile } from "../tauri/fs.ts";
   import { t } from "../i18n/index.ts";
 
   // props
   export let onJump: (id: string) => void = () => {};
   export let onOpenHit: (path: string, line0: number) => void = () => {};
 
-  let tab: "outline" | "files" | "search" | "backlinks" = "outline";
+  let tab: "outline" | "files" | "search" | "backlinks" | "git" = "outline";
   let searchRef: GlobalSearch;
 
   export async function openSearchTab() {
     tab = "search";
     await tick();
     await searchRef?.focusSearch?.();
+  }
+
+  export async function openGitTab() {
+    if (!isTauri || isMobile) return;
+    tab = "git";
+    await tick();
   }
 </script>
 
@@ -38,6 +46,12 @@
       class="tab {tab === 'backlinks' ? 'active' : ''}"
       on:click={() => (tab = "backlinks")}
     >{$t("sidebar.backlinks")}</button>
+    {#if isTauri && !isMobile}
+      <button
+        class="tab {tab === 'git' ? 'active' : ''}"
+        on:click={() => (tab = "git")}
+      >{$t("sidebar.git")}</button>
+    {/if}
   </div>
 
   <div class="sidebar-body">
@@ -47,6 +61,8 @@
       <FileTree />
     {:else if tab === "search"}
       <GlobalSearch bind:this={searchRef} onOpenHit={onOpenHit} />
+    {:else if tab === "git" && isTauri && !isMobile}
+      <GitSidebar />
     {:else}
       <Backlinks onOpenHit={onOpenHit} />
     {/if}

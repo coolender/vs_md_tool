@@ -255,7 +255,8 @@
     { cmd: "/audit", usage: "/audit [重点方向]", desc: "全文审校体检，逐条一键修复" },
     { cmd: "/svg", usage: "/svg [图表说明]", desc: "文字/表格转纯矢量 SVG 图表" },
     { cmd: "/agent", usage: "/agent <技术问题>", desc: "只读多步深潜检索关联代码库" },
-    { cmd: "/git", usage: "/git [同步说明]", desc: "只读分析 Git 变更并同步更新文档" },
+    { cmd: "/review", usage: "/review [commit|base..target] [重点]", desc: "基于脱敏 Git Diff 进行 AI 代码走查" },
+    { cmd: "/git", usage: "/git [base..target] [同步说明]", desc: "只读分析 Git 变更（支持版本区间）并同步更新文档" },
     { cmd: "/verify", usage: "/verify", desc: "核验文档与关联源码一致性" },
     { cmd: "/wikilink", usage: "/wikilink", desc: "自动扫描同目录笔记生成双链补丁" },
     { cmd: "/summary", usage: "/summary", desc: "生成导读总结" },
@@ -1056,11 +1057,44 @@
     }
     const { fetchGitDiffSummary, buildGitSyncPrompt } = await import("./skills/gitSync.ts");
     try {
-      const git = await fetchGitDiffSummary(targetDir);
-      const userDisplay = instruction?.trim()
-        ? `🔄 Git 变更同步文档：${instruction.trim()}`
-        : `🔄 Git 变更同步文档（${git.branch} · ${git.working_clean ? "最近提交" : "工作区变更"}）`;
-      const prompt = buildGitSyncPrompt($doc.content, $doc.path, git, instruction);
+      const trimmed = instruction?.trim() ?? "";
+      const rangeMatch = trimmed.match(/^([A-Za-z0-9_.~^/-]+)\.\.([A-Za-z0-9_.~^/-]+)(?:\s+([\s\S]*))?$/);
+      let git: import("./skills/gitSync.ts").GitDiffSummary;
+      let extraNote: string | undefined = trimmed || undefined;
+      let userDisplay: string;
+
+      if (rangeMatch) {
+        const { gitGetDiff, fetchGitRepoInfo } = await import("../code/gitClient.ts");
+        const baseRev = rangeMatch[1];
+        const targetRev = rangeMatch[2];
+        extraNote = rangeMatch[3]?.trim() || undefined;
+        const [info, payload] = await Promise.all([
+          fetchGitRepoInfo(targetDir),
+          gitGetDiff(targetDir, {
+            mode: "range",
+            baseRev,
+            targetRev,
+            maxChars: 24_000,
+            sanitizeForAi: true,
+          }),
+        ]);
+        git = {
+          repo_root: payload.repo_root,
+          branch: info.branch || "HEAD",
+          working_clean: false,
+          status_short: payload.files.map((f) => `${f.status} ${f.path} (+${f.additions}/-${f.deletions})`).join("\n"),
+          diff_stat: `${baseRev}..${targetRev} (+${payload.total_additions}/-${payload.total_deletions})`,
+          diff_patch: payload.unified_patch,
+          recent_commits: `${payload.old_label} ↔ ${payload.new_label}`,
+        };
+        userDisplay = `🔄 Git 区间同步文档（${baseRev}..${targetRev}）${extraNote ? `：${extraNote}` : ""}`;
+      } else {
+        git = await fetchGitDiffSummary(targetDir);
+        userDisplay = trimmed
+          ? `🔄 Git 变更同步文档：${trimmed}`
+          : `🔄 Git 变更同步文档（${git.branch} · ${git.working_clean ? "最近提交" : "工作区变更"}）`;
+      }
+      const prompt = buildGitSyncPrompt($doc.content, $doc.path, git, extraNote);
       await runEditPlanStream(
         userDisplay,
         prompt,
@@ -1068,6 +1102,61 @@
       );
     } catch (e) {
       showToolToast(`⚠ 读取 Git 变更失败：${String(e instanceof Error ? e.message : e)}`);
+    }
+  }
+
+  async function runGitReviewSkill(rawArg?: string) {
+    if (streaming) return;
+    const targetDir = selectedToolWorkDir || linkedRepos[0] || docDir($doc.path) || "";
+    if (!targetDir || !isTauri) {
+      showToolToast("⚠ AI 代码走查需要桌面端并打开本地文档或关联 Git 仓库");
+      return;
+    }
+    try {
+      const [{ gitGetDiff, fetchGitRepoInfo }, { buildGitReviewPrompt }] = await Promise.all([
+        import("../code/gitClient.ts"),
+        import("./skills/gitReview.ts"),
+      ]);
+      const trimmed = rawArg?.trim() ?? "";
+      const rangeMatch = trimmed.match(/^([A-Za-z0-9_.~^/-]+)\.\.([A-Za-z0-9_.~^/-]+)(?:\s+([\s\S]*))?$/);
+      const revMatch = !rangeMatch
+        ? trimmed.match(/^(HEAD(?:~\d+)?|v\d[\w.-]*|[0-9a-f]{7,40})(?:\s+([\s\S]*))?$/i)
+        : null;
+
+      let diffOpts: { mode: "working" | "commit" | "range"; baseRev?: string; targetRev?: string; maxChars: number; sanitizeForAi: boolean };
+      let focusNote: string | undefined;
+      let userTitle: string;
+
+      if (rangeMatch) {
+        diffOpts = { mode: "range", baseRev: rangeMatch[1], targetRev: rangeMatch[2], maxChars: 36_000, sanitizeForAi: true };
+        focusNote = rangeMatch[3]?.trim() || undefined;
+        userTitle = `🧐 AI 代码走查（${rangeMatch[1]}..${rangeMatch[2]}）${focusNote ? `：${focusNote}` : ""}`;
+      } else if (revMatch) {
+        diffOpts = { mode: "commit", baseRev: revMatch[1], maxChars: 36_000, sanitizeForAi: true };
+        focusNote = revMatch[2]?.trim() || undefined;
+        userTitle = `🧐 AI 代码走查（提交 ${revMatch[1]}）${focusNote ? `：${focusNote}` : ""}`;
+      } else {
+        diffOpts = { mode: "working", maxChars: 36_000, sanitizeForAi: true };
+        focusNote = trimmed || undefined;
+        userTitle = `🧐 AI 代码走查（工作区 vs HEAD）${focusNote ? `：${focusNote}` : ""}`;
+      }
+
+      const [info, payload] = await Promise.all([
+        fetchGitRepoInfo(targetDir),
+        gitGetDiff(targetDir, diffOpts),
+      ]);
+      if (!payload.unified_patch.trim()) {
+        showToolToast("当前范围没有可供走查的非敏感代码 Diff");
+        return;
+      }
+      const prompt = buildGitReviewPrompt(payload.unified_patch, {
+        branch: info.branch,
+        label: `${payload.old_label} ↔ ${payload.new_label}`,
+        instruction: focusNote,
+      });
+      await sendChat(userTitle, prompt, { skipContext: true });
+    } catch (e) {
+      showToolToast(`⚠ 读取 Git Diff 失败：${String(e instanceof Error ? e.message : e)}`);
     }
   }
 
@@ -1331,6 +1420,10 @@
         break;
       case "gitSync":
         void runGitSyncSkill(inputText.trim() || undefined);
+        if (inputText.trim()) inputText = "";
+        break;
+      case "gitReview":
+        void runGitReviewSkill(inputText.trim() || undefined);
         if (inputText.trim()) inputText = "";
         break;
       case "codingTools":
@@ -1599,7 +1692,8 @@
         "- `/audit [重点]`：全文 AI 审校体检并逐条一键修复",
         "- `/svg [说明]`：文字/表格转化为自适应纯矢量 SVG 图表",
         "- `/agent <问题>`：只读多步深潜检索关联代码库（附真实行号）",
-        "- `/git [说明]`：只读分析 Git 变更并同步更新文档",
+        "- `/review [commit|base..target] [重点]`：基于脱敏 Git Diff 进行只读 AI 代码走查",
+        "- `/git [base..target] [说明]`：只读分析 Git 变更并同步更新文档",
         "- `/verify` / `/guide` / `/wikilink`：源码核验 / 目录导览 / 自动双链织网",
         "- `/summary` / `/mindmap` / `/xray` / `/quiz` / `/lens`：阅读理解工具",
         "- `/compact [关注点]` / `/clear` / `/new` / `/newwin`：会话压缩、清空与多窗口",
@@ -1635,6 +1729,9 @@
         break;
       case "gitSync":
         await runGitSyncSkill(act.prompt);
+        break;
+      case "gitReview":
+        await runGitReviewSkill(act.prompt);
         break;
       case "wikiLinker":
         await runWikiLinkerSkill();
@@ -2211,6 +2308,7 @@
       if (cmd === "audit") { void runDocAuditSkill(arg || undefined); return; }
       if (cmd === "svg") { void runSvgChartSkill(arg || undefined, editSelection || undefined); editSelection = ""; return; }
       if (cmd === "agent") { void runCodeAgentSkill(arg || undefined); return; }
+      if (cmd === "review") { void runGitReviewSkill(arg || undefined); return; }
       if (cmd === "git") { void runGitSyncSkill(arg || undefined); return; }
       if (cmd === "verify") { void runDocVsCodeCheck(); return; }
       if (cmd === "wikilink") { void runWikiLinkerSkill(); return; }

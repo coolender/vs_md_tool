@@ -3,18 +3,51 @@
   import { codePeekTarget, closeCodePeek, extToShikiLang } from "../ai/codePeek.ts";
   import { aiConfig, dispatchAiAction } from "../ai/store.ts";
   import { highlightLinesToHtml } from "../markdown/parser.ts";
+  import { extractCodeSymbols, type CodeSymbol } from "../code/symbols.ts";
+  import { parseUnifiedGitPatch, type ParsedPatchFile } from "../code/diffEngine.ts";
+  import {
+    gitGetDiff,
+    gitListCommits,
+    gitFileBlame,
+    openFileInIde,
+    openGitHistoryWorkbench,
+    type GitCommitItem,
+    type GitBlameLine,
+  } from "../code/gitClient.ts";
   import { readTextFile } from "../tauri/fs.ts";
   import { theme } from "../theme/theme.ts";
   import { basename } from "../utils.ts";
 
+  export let onInsertText: ((text: string) => void) | undefined = undefined;
+
+  type PeekTab = "source" | "diff" | "history" | "blame";
+
   let loading = false;
   let errorMsg = "";
+  let peekTab: PeekTab = "source";
   let rawLines: string[] = [];
   let highlightedLines: string[] = [];
+  let symbols: CodeSymbol[] = [];
   let truncatedNotice = "";
   let activeLine = 0;
   let activeEndLine = 0;
+  let anchorLine = 0;
   let copied = false;
+  let statusToast = "";
+  let statusTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Git 扩展状态
+  let fileDiffFiles: ParsedPatchFile[] = [];
+  let diffLoading = false;
+  let diffError = "";
+  let histCommits: GitCommitItem[] = [];
+  let histLoading = false;
+  let selectedHistHash = "";
+  let histDiffFiles: ParsedPatchFile[] = [];
+  let blameLines: GitBlameLine[] = [];
+  let blameMap = new Map<number, GitBlameLine>();
+  let blameLoading = false;
+  let blameError = "";
 
   // 窗口定位、拖拽、缩放、最大化状态
   let maximized = false;
@@ -53,20 +86,44 @@
     centerModal();
   });
 
+  function fileDirOf(p: string): string {
+    const idx = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
+    return idx > 0 ? p.slice(0, idx) : "";
+  }
+
+  function showToast(msg: string) {
+    statusToast = msg;
+    if (statusTimer) clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => {
+      statusToast = "";
+      statusTimer = null;
+    }, 2400);
+  }
+
   async function loadTarget() {
     const t = $codePeekTarget;
     if (!t) return;
     activeLine = t.line ?? 0;
     activeEndLine = t.endLine ?? (t.line ?? 0);
+    anchorLine = activeLine;
 
     if (t.path !== lastPath) {
       lastPath = t.path;
+      peekTab = "source";
       loading = true;
       errorMsg = "";
       truncatedNotice = "";
       searchQuery = "";
       searchMatches = [];
       matchCursor = -1;
+      fileDiffFiles = [];
+      diffError = "";
+      histCommits = [];
+      histDiffFiles = [];
+      selectedHistHash = "";
+      blameLines = [];
+      blameMap = new Map();
+      blameError = "";
       try {
         const full = await readTextFile(t.path);
         const maxChars = 350000;
@@ -83,6 +140,7 @@
           rawLines = lines;
         }
         rawTextCache = rawLines.join("\n");
+        symbols = extractCodeSymbols(rawTextCache, t.path);
         highlightedLines = await highlightLinesToHtml(
           rawTextCache,
           extToShikiLang(t.path),
@@ -91,14 +149,121 @@
         errorMsg = `读取源码失败：${String(e instanceof Error ? e.message : e)}`;
         rawLines = [];
         highlightedLines = [];
+        symbols = [];
       } finally {
         loading = false;
       }
     }
 
-    if (activeLine > 0) {
+    if (activeLine > 0 && peekTab === "source") {
       await tick();
       scrollToLine(activeLine);
+    }
+  }
+
+  async function switchPeekTab(next: PeekTab) {
+    const t = $codePeekTarget;
+    if (!t) return;
+    peekTab = next;
+    const dir = fileDirOf(t.path);
+    if (!dir) return;
+
+    if (next === "diff" && fileDiffFiles.length === 0 && !diffLoading) {
+      diffLoading = true;
+      diffError = "";
+      try {
+        const p = await gitGetDiff(dir, { mode: "working", filePath: t.path, maxChars: 120_000 });
+        fileDiffFiles = parseUnifiedGitPatch(p.unified_patch);
+      } catch (e) {
+        diffError = String(e instanceof Error ? e.message : e);
+      } finally {
+        diffLoading = false;
+      }
+    } else if (next === "history" && histCommits.length === 0 && !histLoading) {
+      histLoading = true;
+      try {
+        histCommits = await gitListCommits(dir, { filePath: t.path, limit: 30 });
+        if (histCommits.length > 0 && !selectedHistHash) {
+          await loadHistCommit(histCommits[0].hash);
+        }
+      } catch (e) {
+        showToast(String(e instanceof Error ? e.message : e));
+      } finally {
+        histLoading = false;
+      }
+    } else if (next === "blame" && blameLines.length === 0 && !blameLoading) {
+      blameLoading = true;
+      blameError = "";
+      try {
+        blameLines = await gitFileBlame(dir, t.path, 1500);
+        const m = new Map<number, GitBlameLine>();
+        for (const b of blameLines) m.set(b.line, b);
+        blameMap = m;
+      } catch (e) {
+        blameError = String(e instanceof Error ? e.message : e);
+      } finally {
+        blameLoading = false;
+      }
+    }
+  }
+
+  async function loadHistCommit(hash: string) {
+    const t = $codePeekTarget;
+    if (!t || !hash) return;
+    selectedHistHash = hash;
+    try {
+      const p = await gitGetDiff(fileDirOf(t.path), {
+        mode: "commit",
+        baseRev: hash,
+        filePath: t.path,
+        maxChars: 120_000,
+      });
+      histDiffFiles = parseUnifiedGitPatch(p.unified_patch);
+    } catch {
+      histDiffFiles = [];
+    }
+  }
+
+  function formatRefBadge(): string {
+    const t = $codePeekTarget;
+    if (!t) return "";
+    const lnPart =
+      activeLine > 0
+        ? `#L${activeLine}${activeEndLine > activeLine ? `-L${activeEndLine}` : ""}`
+        : "";
+    return `\`${t.displayPath}${lnPart}\``;
+  }
+
+  async function copyAiRef() {
+    const ref = formatRefBadge();
+    if (!ref) return;
+    await navigator.clipboard?.writeText(ref);
+    showToast(`已复制引用 ${ref}`);
+  }
+
+  function insertRefToDoc() {
+    const ref = formatRefBadge();
+    if (!ref) return;
+    if (onInsertText) {
+      onInsertText(ref);
+      showToast(`已插入引用 ${ref}`);
+    } else {
+      void navigator.clipboard?.writeText(ref);
+      showToast(`已复制引用 ${ref}`);
+    }
+  }
+
+  async function openCurrentInIde() {
+    const t = $codePeekTarget;
+    if (!t) return;
+    try {
+      const msg = await openFileInIde(t.path, {
+        line: activeLine || 1,
+        workDir: fileDirOf(t.path),
+      });
+      showToast(msg);
+    } catch (e) {
+      showToast(String(e instanceof Error ? e.message : e));
     }
   }
 
@@ -244,6 +409,7 @@
   }
 
   onDestroy(() => {
+    if (statusTimer) clearTimeout(statusTimer);
     document.body.style.userSelect = "";
   });
 </script>
@@ -279,6 +445,29 @@
       </div>
 
       <div class="cp-actions">
+        {#if symbols.length > 0 && peekTab === "source"}
+          <select
+            class="cp-sym"
+            value=""
+            on:change={(e) => {
+              const ln = Number(e.currentTarget.value);
+              if (ln > 0) {
+                activeLine = ln;
+                activeEndLine = ln;
+                anchorLine = ln;
+                scrollToLine(ln);
+              }
+              e.currentTarget.value = "";
+            }}
+            title="跳转函数 / 类型 / 类符号"
+          >
+            <option value="">ƒ 符号 ({symbols.length})</option>
+            {#each symbols as sym}
+              <option value={sym.line}>{sym.kind} {sym.name} (L{sym.line})</option>
+            {/each}
+          </select>
+        {/if}
+
         <div class="cp-find-wrap">
           <input
             class="cp-find"
@@ -297,6 +486,10 @@
             <span class="cp-find-cnt">{matchCursor + 1}/{searchMatches.length}</span>
           {/if}
         </div>
+
+        <button type="button" class="cp-btn" on:click={() => void copyAiRef()} title="复制代码行引用（供粘贴或 AI 提问）">📎 引用</button>
+        <button type="button" class="cp-btn" on:click={insertRefToDoc} title="插入行引用到当前文档">📝 插引用</button>
+        <button type="button" class="cp-btn" on:click={() => void openCurrentInIde()} title="在 Cursor / VS Code 中跳转到此行">🚀 IDE</button>
 
         <button
           type="button"
@@ -329,12 +522,138 @@
       </div>
     </div>
 
-    {#if truncatedNotice}
+    <div class="cp-tabs">
+      <button type="button" class:active={peekTab === "source"} on:click={() => void switchPeekTab("source")}>📄 源码</button>
+      <button type="button" class:active={peekTab === "diff"} on:click={() => void switchPeekTab("diff")}>± 工作区 Diff</button>
+      <button type="button" class:active={peekTab === "history"} on:click={() => void switchPeekTab("history")}>🕰️ 历史</button>
+      <button type="button" class:active={peekTab === "blame"} on:click={() => void switchPeekTab("blame")}>👤 Blame</button>
+      <span class="cp-tabs-spacer"></span>
+      {#if statusToast}
+        <span class="cp-toast">{statusToast}</span>
+      {/if}
+      <button
+        type="button"
+        class="cp-tab-link"
+        on:click={() => {
+          const t = $codePeekTarget;
+          if (t) openGitHistoryWorkbench(fileDirOf(t.path), { filePath: t.path });
+        }}
+        title="在 Diff & Git 工作台打开此文件历史"
+      >± 工作台</button>
+    </div>
+
+    {#if truncatedNotice && peekTab === "source"}
       <div class="cp-notice">ℹ {truncatedNotice}</div>
     {/if}
 
     <div class="cp-body" bind:this={codeBodyEl}>
-      {#if loading}
+      {#if peekTab === "diff"}
+        {#if diffLoading}
+          <div class="cp-state">正在读取工作区 Diff...</div>
+        {:else if diffError}
+          <div class="cp-state err">⚠ {diffError}</div>
+        {:else if fileDiffFiles.length === 0}
+          <div class="cp-state">该文件相对 HEAD 暂无修改。</div>
+        {:else}
+          {#each fileDiffFiles as pf}
+            {#each pf.unifiedRows as row}
+              {#if row.kind === "fold"}
+                <div class="cp-hunk">{row.headerText}</div>
+              {:else}
+                <div class="cp-drow {row.lineKind}">
+                  <span class="cp-dln">{row.oldNo || ""}</span>
+                  <span class="cp-dln">{row.newNo || ""}</span>
+                  <span class="cp-dsig">{row.lineKind === "add" ? "+" : row.lineKind === "del" ? "-" : " "}</span>
+                  <span class="cp-code">
+                    {#if row.spans}
+                      {#each row.spans as sp}<span class:cp-ch-add={sp.changed && row.lineKind === "add"} class:cp-ch-del={sp.changed && row.lineKind === "del"}>{sp.text}</span>{/each}
+                    {:else}{row.text ?? ""}{/if}
+                  </span>
+                </div>
+              {/if}
+            {/each}
+          {/each}
+        {/if}
+      {:else if peekTab === "history"}
+        <div class="cp-hist-split">
+          <div class="cp-hist-list">
+            {#if histLoading}
+              <div class="cp-state">加载历史...</div>
+            {:else if histCommits.length === 0}
+              <div class="cp-state">暂无提交历史。</div>
+            {:else}
+              {#each histCommits as c}
+                <button
+                  type="button"
+                  class="cp-hitem"
+                  class:active={selectedHistHash === c.hash}
+                  on:click={() => void loadHistCommit(c.hash)}
+                >
+                  <div class="cp-htop"><span class="cp-hash">{c.short_hash}</span><span>{c.relative_date}</span></div>
+                  <div class="cp-hsubj">{c.subject}</div>
+                  <div class="cp-hmeta">{c.author} · {c.date}</div>
+                </button>
+              {/each}
+            {/if}
+          </div>
+          <div class="cp-hist-diff">
+            {#if histDiffFiles.length === 0}
+              <div class="cp-state">选择左侧提交查看变更。</div>
+            {:else}
+              {#each histDiffFiles as pf}
+                {#each pf.unifiedRows as row}
+                  {#if row.kind === "fold"}
+                    <div class="cp-hunk">{row.headerText}</div>
+                  {:else}
+                    <div class="cp-drow {row.lineKind}">
+                      <span class="cp-dln">{row.oldNo || ""}</span>
+                      <span class="cp-dln">{row.newNo || ""}</span>
+                      <span class="cp-dsig">{row.lineKind === "add" ? "+" : row.lineKind === "del" ? "-" : " "}</span>
+                      <span class="cp-code">{row.text ?? ""}</span>
+                    </div>
+                  {/if}
+                {/each}
+              {/each}
+            {/if}
+          </div>
+        </div>
+      {:else if peekTab === "blame"}
+        {#if blameLoading}
+          <div class="cp-state">正在计算 Git Blame...</div>
+        {:else if blameError}
+          <div class="cp-state err">⚠ {blameError}</div>
+        {:else if loading}
+          <div class="cp-state">正在加载并高亮源码...</div>
+        {:else}
+          <div class="cp-code-table">
+            {#each highlightedLines as lineHtml, idx}
+              {@const ln = idx + 1}
+              {@const bm = blameMap.get(ln)}
+              <div class="cp-row" data-code-line={ln}>
+                <button
+                  type="button"
+                  class="cp-blame-col"
+                  class:uncom={bm?.is_uncommitted}
+                  title={bm ? `${bm.short_hash} · ${bm.author} (${bm.date})\n${bm.summary}` : ""}
+                  on:click={() => {
+                    if (bm && !bm.is_uncommitted) {
+                      void switchPeekTab("history").then(() => void loadHistCommit(bm.commit_hash));
+                    }
+                  }}
+                >
+                  {#if bm}
+                    <span class="cp-bhash">{bm.short_hash}</span>
+                    <span class="cp-bauth">{bm.author}</span>
+                    <span class="cp-bdate">{bm.date}</span>
+                  {/if}
+                </button>
+                <span class="cp-ln">{ln}</span>
+                <span class="cp-code">{@html lineHtml}</span>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {:else if loading}
         <div class="cp-state">正在加载并高亮源码...</div>
       {:else if errorMsg}
         <div class="cp-state err">⚠ {errorMsg}</div>
@@ -353,11 +672,17 @@
               <button
                 type="button"
                 class="cp-ln"
-                on:click={() => {
-                  activeLine = ln;
-                  activeEndLine = ln;
+                on:click={(e) => {
+                  if (e.shiftKey && anchorLine > 0) {
+                    activeLine = Math.min(anchorLine, ln);
+                    activeEndLine = Math.max(anchorLine, ln);
+                  } else {
+                    anchorLine = ln;
+                    activeLine = ln;
+                    activeEndLine = ln;
+                  }
                 }}
-                title="点击定位此行"
+                title="点击定位此行；Shift+点击选中行范围"
               >{ln}</button>
               <span class="cp-code">{@html lineHtml}</span>
             </div>
@@ -591,4 +916,80 @@
     border-color: var(--accent);
     opacity: 1;
   }
+  .cp-sym {
+    max-width: 150px;
+    height: 24px;
+    padding: 0 5px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 11px;
+  }
+  .cp-tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0 10px;
+    border-bottom: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+    flex-shrink: 0;
+  }
+  .cp-tabs > button {
+    padding: 5px 9px;
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    border-bottom: 2px solid transparent;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .cp-tabs > button.active {
+    color: var(--accent);
+    font-weight: 600;
+    border-bottom-color: var(--accent);
+  }
+  .cp-tabs-spacer { flex: 1; }
+  .cp-toast { font-size: 11px; color: #1a7f37; margin-right: 8px; }
+  .cp-tab-link { font-size: 11px; color: var(--accent); }
+  .cp-hunk {
+    padding: 2px 10px;
+    background: color-mix(in srgb, var(--accent) 10%, var(--bg-soft));
+    color: var(--fg-muted);
+    font-size: 11px;
+  }
+  .cp-drow { display: flex; align-items: flex-start; padding-right: 10px; }
+  .cp-drow.add { background: rgba(26, 127, 55, 0.12); }
+  .cp-drow.del { background: rgba(207, 34, 46, 0.12); }
+  .cp-dln { width: 38px; text-align: right; padding-right: 6px; color: var(--fg-muted); font-size: 11px; flex-shrink: 0; user-select: none; }
+  .cp-dsig { width: 14px; text-align: center; color: var(--fg-muted); flex-shrink: 0; user-select: none; }
+  .cp-ch-add { background: rgba(26, 127, 55, 0.30); border-radius: 2px; }
+  .cp-ch-del { background: rgba(207, 34, 46, 0.28); border-radius: 2px; }
+  .cp-hist-split { display: flex; height: 100%; }
+  .cp-hist-list { width: 220px; flex-shrink: 0; overflow-y: auto; border-right: 1px solid var(--border-soft); background: var(--bg-soft); }
+  .cp-hist-diff { flex: 1; overflow: auto; }
+  .cp-hitem { display: block; width: 100%; text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border-soft); cursor: pointer; }
+  .cp-hitem.active { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+  .cp-htop { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--fg-muted); }
+  .cp-hash { color: var(--accent); font-weight: 600; font-family: var(--font-mono, monospace); }
+  .cp-hsubj { font-size: 11.5px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cp-hmeta { font-size: 10px; color: var(--fg-muted); }
+  .cp-blame-col {
+    width: 196px;
+    flex-shrink: 0;
+    display: flex;
+    gap: 5px;
+    padding: 0 6px;
+    text-align: left;
+    font-size: 10.5px;
+    color: var(--fg-muted);
+    border-right: 1px solid var(--border-soft);
+    overflow: hidden;
+    cursor: pointer;
+    user-select: none;
+  }
+  .cp-blame-col:hover { background: var(--bg-soft); color: var(--fg); }
+  .cp-blame-col.uncom { color: #9a6700; }
+  .cp-bhash { font-family: var(--font-mono, monospace); color: var(--accent); flex-shrink: 0; }
+  .cp-bauth { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cp-bdate { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 </style>

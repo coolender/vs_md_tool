@@ -2,6 +2,12 @@
   import { stats } from "../stores/stats.ts";
   import { doc } from "../stores/doc.ts";
   import { saveError } from "../stores/fileWatch.ts";
+  import { isTauri, isMobile } from "../tauri/fs.ts";
+  import {
+    activeGitInfo,
+    openGitWorkingWorkbench,
+    openDocDiffWorkbench,
+  } from "../code/gitClient.ts";
   import { t, tr } from "../i18n/index.ts";
 
   let mode: "default" | "chars" | "words" = "default";
@@ -13,6 +19,10 @@
   function cycleMode() {
     mode = mode === "default" ? "words" : mode === "words" ? "chars" : "default";
   }
+
+  $: gitDirtyCount = $activeGitInfo
+    ? $activeGitInfo.staged_count + $activeGitInfo.modified_count + $activeGitInfo.untracked_count
+    : 0;
 </script>
 
 <footer class="statusbar">
@@ -28,6 +38,24 @@
       {fmt($stats.words)} {$t("status.words")} · {fmt($stats.lines)} {$t("status.lines")} · {$t("status.about")} {$stats.readingMinutes} {$t("status.minutes")}
     {/if}
   </button>
+  {#if isTauri && !isMobile && $activeGitInfo?.is_repo}
+    <button
+      type="button"
+      class="git-pill item"
+      on:click={() => openGitWorkingWorkbench($activeGitInfo?.repo_root)}
+      title={tr("status.gitHint")}
+    >
+      ⎇ {$activeGitInfo.branch}{#if gitDirtyCount > 0}<span class="git-dirty">*{gitDirtyCount}</span>{/if}
+    </button>
+  {/if}
+  {#if isTauri && !isMobile}
+    <button
+      type="button"
+      class="stats-btn item diff-link"
+      on:click={() => openDocDiffWorkbench()}
+      title={tr("toolbar.diff.title")}
+    >± Diff</button>
+  {/if}
   <span class="spacer"></span>
   <span class="item path" title={$doc.path ?? tr("doc.unsaved")}>
     {$doc.path ?? tr("doc.unsaved")}
@@ -74,5 +102,31 @@
     font-size: 13px;
     cursor: help;
     flex-shrink: 0;
+  }
+  .git-pill {
+    cursor: pointer;
+    color: var(--accent);
+    font: inherit;
+    font-weight: 600;
+    padding: 0 5px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+  .git-pill:hover {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  .git-dirty {
+    margin-left: 3px;
+    color: #9a6700;
+  }
+  :global([data-theme="dark"]) .git-dirty {
+    color: #d29922;
+  }
+  .diff-link {
+    padding: 0 4px;
+    border-radius: 3px;
+  }
+  .diff-link:hover {
+    color: var(--accent);
   }
 </style>

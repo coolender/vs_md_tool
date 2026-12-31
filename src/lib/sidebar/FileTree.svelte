@@ -4,6 +4,7 @@
   import { openFileInTab } from "../stores/doc.ts";
   import { pushRecent } from "../stores/recent.ts";
   import { doc } from "../stores/doc.ts";
+  import { isCodeFilePath, openCodePeek } from "../ai/codePeek.ts";
   import { t, tr } from "../i18n/index.ts";
 
   interface Entry {
@@ -16,6 +17,7 @@
   let entries: Entry[] = [];
   let loading = false;
   let error = "";
+  let showCodeFiles = true;
 
   async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
     const { invoke: fn } = await import("@tauri-apps/api/core");
@@ -54,15 +56,20 @@
     if (e.isDir) {
       await loadDir(joinPath(root, e.name));
     } else {
-      const isMd = /\.(md|markdown|mdx|txt)$/i.test(e.name);
-      if (!isMd) return;
       const full = joinPath(root, e.name);
-      try {
-        const content = await readTextFile(full);
-        openFileInTab(full, content);
-        pushRecent(full);
-      } catch {
-        alert(tr("filetree.openFailed"));
+      const isMd = /\.(md|markdown|mdx|txt)$/i.test(e.name);
+      if (isMd) {
+        try {
+          const content = await readTextFile(full);
+          openFileInTab(full, content);
+          pushRecent(full);
+        } catch {
+          alert(tr("filetree.openFailed"));
+        }
+        return;
+      }
+      if (isCodeFilePath(e.name)) {
+        await openCodePeek(full, $doc.path, root ? [root] : []);
       }
     }
   }
@@ -104,6 +111,13 @@
     <div class="tree-head">
       <button class="up" on:click={goUp} disabled={!root} title={tr("filetree.up")}>↑</button>
       <span class="path" title={root}>{shortName(root) || tr("filetree.browse")}</span>
+      <button
+        type="button"
+        class="code-toggle"
+        class:active={showCodeFiles}
+        on:click={() => (showCodeFiles = !showCodeFiles)}
+        title={tr("filetree.toggleCode")}
+      >&lt;/&gt;</button>
     </div>
     {#if loading}
       <div class="empty">{$t("filetree.loading")}</div>
@@ -112,13 +126,13 @@
     {:else if entries.length === 0}
       <div class="empty">{$t("filetree.empty")}</div>
     {:else}
-      {#each entries as e}
+      {#each entries.filter((e) => e.isDir || /\.(md|markdown|mdx|txt)$/i.test(e.name) || (showCodeFiles && isCodeFilePath(e.name))) as e}
         <button
           class="entry {e.isDir ? 'dir' : 'file'}"
           on:click={() => openEntry(e)}
-          title={e.name}
+          title={isCodeFilePath(e.name) ? `${e.name}（点击速览源码 / Diff / Blame）` : e.name}
         >
-          <span class="icon">{e.isDir ? "📁" : /\.(md|markdown|mdx)$/i.test(e.name) ? "📝" : "📄"}</span>
+          <span class="icon">{e.isDir ? "📁" : /\.(md|markdown|mdx)$/i.test(e.name) ? "📝" : isCodeFilePath(e.name) ? "🧩" : "📄"}</span>
           <span class="name">{e.name}</span>
         </button>
       {/each}
@@ -197,5 +211,21 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .code-toggle {
+    padding: 0 5px;
+    height: 19px;
+    border-radius: 3px;
+    font-size: 10px;
+    font-family: var(--font-mono, monospace);
+    color: var(--fg-muted);
+    border: 1px solid transparent;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .code-toggle.active {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
   }
 </style>

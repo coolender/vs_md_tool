@@ -1,6 +1,7 @@
 mod ai;
 mod assoc;
 mod commands;
+mod git;
 mod search;
 mod tools;
 
@@ -199,7 +200,20 @@ pub fn run() {
             search::find_backlinks,
             tools::detect_coding_tools,
             tools::launch_coding_tool,
+            tools::open_file_in_ide,
             tools::get_git_diff_summary,
+            git::git_repo_info,
+            git::git_list_changes,
+            git::git_list_commits,
+            git::git_list_refs,
+            git::git_get_diff,
+            git::git_file_at_rev,
+            git::git_file_blame,
+            git::git_stage_file,
+            git::git_unstage_file,
+            git::git_stage_all,
+            git::git_discard_file,
+            git::git_commit_changes,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

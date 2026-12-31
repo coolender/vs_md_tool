@@ -253,10 +253,36 @@
   font-family: var(--font-mono);
   text-transform: lowercase;
 }
+.prose .code-diff-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 8px;
+  margin-right: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.prose .code-diff-stat .add {
+  color: #1a7f37;
+}
+.prose .code-diff-stat .del {
+  color: #cf222e;
+}
+[data-theme="dark"] .prose .code-diff-stat .add {
+  color: #3fb950;
+}
+[data-theme="dark"] .prose .code-diff-stat .del {
+  color: #f85149;
+}
 .prose .code-actions {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+.prose .code-btn.code-compare-btn.active {
+  background: var(--accent);
+  color: #fff;
 }
 .prose .code-btn {
   padding: 2px 7px;

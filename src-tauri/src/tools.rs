@@ -545,6 +545,108 @@ pub fn launch_coding_tool(
     }
 }
 
+/// 在 Cursor / VS Code 中直接打开指定源码文件并跳转到对应行号（--goto file:line:1）。
+#[tauri::command]
+pub fn open_file_in_ide(
+    file_path: String,
+    line: Option<usize>,
+    ide_id: Option<String>,
+    work_dir: Option<String>,
+) -> Result<String, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (file_path, line, ide_id, work_dir);
+        return Err("移动端不支持拉起本地 IDE".to_string());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let target_path = Path::new(&file_path);
+        if !target_path.is_file() {
+            return Err(format!("文件不存在: {file_path}"));
+        }
+
+        let spec = if let Some(ref req) = ide_id {
+            let trimmed = req.trim();
+            if !trimmed.is_empty() {
+                let s = TOOL_SPECS
+                    .iter()
+                    .find(|s| s.id == trimmed && s.kind == "ide")
+                    .ok_or_else(|| format!("不支持的 IDE: {trimmed}"))?;
+                let exe = find_executable_for_spec(s)
+                    .ok_or_else(|| format!("未检测到 {}，请先安装并确认已加入 PATH", s.name))?;
+                (s, exe)
+            } else {
+                ["cursor", "vscode"]
+                    .iter()
+                    .find_map(|id| {
+                        let s = TOOL_SPECS.iter().find(|spec| spec.id == *id)?;
+                        let exe = find_executable_for_spec(s)?;
+                        Some((s, exe))
+                    })
+                    .ok_or_else(|| "未检测到 Cursor 或 VS Code，请先安装并加入 PATH".to_string())?
+            }
+        } else {
+            ["cursor", "vscode"]
+                .iter()
+                .find_map(|id| {
+                    let s = TOOL_SPECS.iter().find(|spec| spec.id == *id)?;
+                    let exe = find_executable_for_spec(s)?;
+                    Some((s, exe))
+                })
+                .ok_or_else(|| "未检测到 Cursor 或 VS Code，请先安装并确认已加入 PATH".to_string())?
+        };
+
+        let (tool_spec, exe_path) = spec;
+        let line_no = line.unwrap_or(1).max(1);
+        let goto_arg = format!("{file_path}:{line_no}:1");
+
+        let mut ide_args: Vec<String> = Vec::new();
+        if let Some(dir) = work_dir.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if Path::new(dir).is_dir() {
+                ide_args.push(dir.to_string());
+            }
+        }
+        ide_args.push("--goto".to_string());
+        ide_args.push(goto_arg);
+
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let exe_str = exe_path.to_string_lossy().into_owned();
+            let lower = exe_str.to_ascii_lowercase();
+            if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+                let mut cmd_args = vec!["/C".to_string(), exe_str];
+                cmd_args.extend(ide_args);
+                Command::new("cmd")
+                    .args(&cmd_args)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+                    .map_err(|e| format!("启动 {} 失败: {e}", tool_spec.name))?;
+            } else {
+                Command::new(&exe_path)
+                    .args(&ide_args)
+                    .spawn()
+                    .map_err(|e| format!("启动 {} 失败: {e}", tool_spec.name))?;
+            }
+        }
+
+        #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+        {
+            Command::new(&exe_path)
+                .args(&ide_args)
+                .spawn()
+                .map_err(|e| format!("启动 {} 失败: {e}", tool_spec.name))?;
+        }
+
+        let name = target_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(file_path.as_str());
+        Ok(format!("已在 {} 中打开 {name}:{line_no}", tool_spec.name))
+    }
+}
+
 #[derive(Serialize, Debug, Clone)]
 pub struct GitDiffSummary {
     pub repo_root: String,

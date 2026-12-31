@@ -46,6 +46,8 @@ const zh: Dict = {
   "toolbar.fontZoomOut": "缩小字号 (Ctrl+- / Ctrl+滚轮下)",
   "toolbar.fontZoomIn": "放大字号 (Ctrl++ / Ctrl+滚轮上)",
   "toolbar.fontZoomReset": "重置字号为 16px (Ctrl+0)",
+  "toolbar.diff": "± Diff",
+  "toolbar.diff.title": "打开 Diff 与 Git 工作台 (Ctrl+Shift+D)",
 
   // tab
   "tab.close": "关闭",
@@ -60,6 +62,7 @@ const zh: Dict = {
   "sidebar.files": "文件",
   "sidebar.search": "搜索",
   "sidebar.backlinks": "反链",
+  "sidebar.git": "Git",
   "sidebar.collapse": "隐藏侧栏 (Ctrl+B)",
   "sidebar.restore": "显示侧栏 (Ctrl+B)",
 
@@ -142,6 +145,7 @@ const zh: Dict = {
   "status.about": "约",
   "status.cycleHint": "点击切换显示项",
   "status.saveFailed": "自动保存失败",
+  "status.gitHint": "点击打开 Git 工作区与 Diff 工作台",
 
   // filetree
   "filetree.mobileHint": "移动端不支持文件树浏览，请用\"打开\"按钮选择文件。",
@@ -151,6 +155,7 @@ const zh: Dict = {
   "filetree.readFailed": "无法读取目录",
   "filetree.empty": "空目录",
   "filetree.openFailed": "无法打开此文件。",
+  "filetree.toggleCode": "显示/隐藏代码文件（点击用源码速览打开）",
 
   // file watch
   "fileWatch.externalChanged": "磁盘上的文件已被外部修改：",
@@ -175,6 +180,9 @@ const zh: Dict = {
   "code.copy": "复制",
   "code.copied": "已复制",
   "code.wrap": "自动折行",
+  "code.compare": "设为 Diff 对比基准 A（再点另一代码块 B 即开并排对比）",
+  "code.compareClear": "已选为基准 A，再次点击取消",
+  "code.comparePickB": (lbl: unknown) => `与基准 ${lbl} 并排对比`,
   "lightbox.zoomIn": "放大",
   "lightbox.zoomOut": "缩小",
   "lightbox.reset": "重置",
@@ -230,6 +238,8 @@ const en: Dict = {
   "toolbar.fontZoomOut": "Decrease font size (Ctrl+- / Ctrl+Wheel down)",
   "toolbar.fontZoomIn": "Increase font size (Ctrl++ / Ctrl+Wheel up)",
   "toolbar.fontZoomReset": "Reset font size to 16px (Ctrl+0)",
+  "toolbar.diff": "± Diff",
+  "toolbar.diff.title": "Open Diff & Git Workbench (Ctrl+Shift+D)",
 
   // tab
   "tab.close": "Close",
@@ -244,6 +254,7 @@ const en: Dict = {
   "sidebar.files": "Files",
   "sidebar.search": "Search",
   "sidebar.backlinks": "Backlinks",
+  "sidebar.git": "Git",
   "sidebar.collapse": "Hide sidebar (Ctrl+B)",
   "sidebar.restore": "Show sidebar (Ctrl+B)",
 
@@ -328,6 +339,7 @@ const en: Dict = {
   "status.about": "about",
   "status.cycleHint": "Click to toggle stats",
   "status.saveFailed": "Auto-save failed",
+  "status.gitHint": "Click to open Git working tree & Diff workbench",
 
   // filetree
   "filetree.mobileHint": "File tree browsing is not supported on mobile. Use the \"Open\" button to pick a file.",
@@ -337,6 +349,7 @@ const en: Dict = {
   "filetree.readFailed": "Cannot read directory",
   "filetree.empty": "Empty directory",
   "filetree.openFailed": "Cannot open this file.",
+  "filetree.toggleCode": "Toggle code files (click to peek source)",
 
   // file watch
   "fileWatch.externalChanged": "The file on disk has been modified externally:",
@@ -361,6 +374,9 @@ const en: Dict = {
   "code.copy": "Copy",
   "code.copied": "Copied",
   "code.wrap": "Wrap lines",
+  "code.compare": "Set as Diff base A (click another block B to compare)",
+  "code.compareClear": "Selected as base A (click again to clear)",
+  "code.comparePickB": (lbl: unknown) => `Compare with base ${lbl}`,
   "lightbox.zoomIn": "Zoom in",
   "lightbox.zoomOut": "Zoom out",
   "lightbox.reset": "Reset",
