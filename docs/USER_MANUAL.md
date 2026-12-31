@@ -183,7 +183,10 @@ Prefix routing: `>` commands & modes, `#` outline headings & `==highlights==`, `
 
 > Native Git and filesystem code features run in the **Windows / macOS desktop builds**, 100% offline with zero new dependencies.
 
-- **Code Peek**: Toggle `</>` in the Files sidebar to browse source code and inspect **Source / Working Diff / History / Blame** tabs, **`ƒ` symbol jump**, Shift+Click line ranges, and **`🚀 IDE`** (`--goto file:line` in Cursor / VS Code).
+- **Code Peek (PyCharm-grade History & Compare with Local)**: Toggle `</>` in the Files sidebar to browse source code (the main toolbar also stays on a single compact responsive row at 1280px, collapsing studio pills to icons on narrow windows). Tabs: **Source / `± 对比 Diff` / `🕰️ 历史` / `Blame`**, plus searchable **`ƒ` symbol jump**, Shift+Click line ranges, and **`🚀 IDE`** (`--goto file:line` in Cursor / VS Code).
+  - **`± 对比 Diff`**: Pick any commit, local/remote branch (`refs/remotes`, excluding `*/HEAD`), tag, or **`Local`** in `Base` / `Target` selectors with `↔` swap, **Side-by-Side (default) / Unified** view, `↑/↓` hunk jumps, **`⤢ Full`** context toggle, patch copy, redacted **`🤖 AI Explain`** (when AI is enabled), and a quick-compare commit picker on clean HEAD.
+  - **`🕰️ 历史`**: Filter commits, view branch/remote/tag badges, click **`⚖ Compare w/ Local`** or **`📌 Set A` / `⚖ Compare w/ A`**, and toggle **`± Patch`** / **`📄 Snapshot`** Shiki preview.
+  - Fixed the pre-existing `git_list_refs` bug where `git for-each-ref` received `%x1f`/`%x1e` instead of `%1f`/`%1e`, causing empty ref dropdowns.
 - **Diff & Git Workbench (`± Diff` / `Ctrl+Shift+D` / `Ctrl+Shift+G`)**: Compare docs, tabs, clipboard, or two code fences; stage/commit working changes (auto-skips `.env*`, private keys, and lockfiles); diff any `Base ↔ Target` commits/tags with `.md` restore; generate Repomix-style AI Context Packs with token estimates.
 - **AI Engineering Skills** (see [AI Guide](AI_GUIDE.md)): `/agent` read-only multi-folder deep-dive agent, `/review` bug/security diff reviewer, `/git [base..target]` doc-sync + Conventional Commits generator, and **CC Switch Live Follow (`⚡ 实时跟随`)**.
 
