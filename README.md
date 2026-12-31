@@ -13,7 +13,7 @@ Open and read instantly, write with full anti-loss safety, and wake up an option
 [![Portable Size](https://img.shields.io/badge/Windows%20Portable-~7.8%20MB-brightgreen)](https://github.com/coolender/vs_md_tool/releases)
 [![Privacy](https://img.shields.io/badge/AI-Silent%20by%20Default%20%7C%200%20Requests-success)](docs/AI_GUIDE.md)
 
-[简体中文](README_CN.md) | **English** · [⬇️ GitHub Releases](https://github.com/coolender/vs_md_tool/releases) · [⬇️ Gitee Mirror (China)](https://gitee.com/coolender/vs_md_tool/releases) · [🤖 AI Assistant Guide](docs/AI_GUIDE.md)
+[简体中文](README_CN.md) | **English** · [⬇️ GitHub Releases](https://github.com/coolender/vs_md_tool/releases) · [⬇️ Gitee Mirror (China)](https://gitee.com/coolender/vs_md_tool/releases) · [📚 User Manual](docs/USER_MANUAL.md) · [▶️ 90s Video Tutorial (ZH)](docs/media/vsmreader-quickstart.mp4) · [🤖 AI Guide](docs/AI_GUIDE.md)
 
 </div>
 
@@ -34,6 +34,32 @@ Grab the build for your OS from Releases — both mirrors host identical binarie
 - **Fast mirror in China**: [Gitee Releases](https://gitee.com/coolender/vs_md_tool/releases)
 
 > 💡 **USB-Stick Portable Mode**: Drop an empty `portable.txt` next to `vsmreader.exe` on Windows to keep all settings, bookmarks, drafts, and AI cache inside a local `data/` folder right beside the executable.
+
+---
+
+## 🎬 Visual Tour & Video Quickstart
+
+![VsMReader Animated Visual Tour](docs/media/vsmreader-tour.gif)
+
+- **▶️ [90-Second Narrated Quickstart Video (`vsmreader-quickstart.mp4`, 1280×720 · 1.38 MB, Chinese voiceover)](docs/media/vsmreader-quickstart.mp4)** — Walks through split reading & math, 18 templates, cloze recall, elder-care TTS, SVG charts, social card PNGs, WeChat themes, paywall splitting, and optional AI/Git.
+- **📚 [Complete User Manual (v0.6.0, with video timestamps & shortcuts)](docs/USER_MANUAL.md)**
+
+<details>
+<summary><b>📸 Click to view 6 real UI screenshots</b></summary>
+
+| Split Reading & KaTeX Math | Cloze Active-Recall Mask |
+|---|---|
+| ![Split Reading & Math](docs/media/01-split-math.png) | ![Cloze Active Recall](docs/media/02-cloze-recall.png) |
+
+| All-Crowd Space (18 Templates) | Elder-Care Large-Print Mode |
+|---|---|
+| ![All-Crowd Space](docs/media/03-persona-hub.png) | ![Elder-Care Mode](docs/media/04-elder-care.png) |
+
+| Table & Checklist SVG Trend Chart | Creator Studio (1080px Social Cards) |
+|---|---|
+| ![SVG Trend Chart](docs/media/05-tracker-svg.png) | ![Creator Studio](docs/media/06-creator-studio.png) |
+
+</details>
 
 ---
 

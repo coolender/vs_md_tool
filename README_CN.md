@@ -13,7 +13,7 @@
 [![Portable Size](https://img.shields.io/badge/Windows%20Portable-~7.8%20MB-brightgreen)](https://gitee.com/coolender/vs_md_tool/releases)
 [![Privacy](https://img.shields.io/badge/AI-默认静默%20%7C%20零联网-success)](docs/AI_GUIDE_CN.md)
 
-**简体中文** | [English](README.md) · [⬇️ Gitee 国内高速下载](https://gitee.com/coolender/vs_md_tool/releases) · [⬇️ GitHub Releases](https://github.com/coolender/vs_md_tool/releases) · [🤖 AI 助手完整使用指南](docs/AI_GUIDE_CN.md)
+**简体中文** | [English](README.md) · [⬇️ Gitee 国内高速下载](https://gitee.com/coolender/vs_md_tool/releases) · [⬇️ GitHub Releases](https://github.com/coolender/vs_md_tool/releases) · [📚 完整功能手册](docs/USER_MANUAL_CN.md) · [▶️ 90s 视频教程](docs/media/vsmreader-quickstart.mp4) · [🤖 AI 助手指南](docs/AI_GUIDE_CN.md)
 
 </div>
 
@@ -34,6 +34,32 @@
 - **海外 / macOS 用户推荐**：[GitHub Releases](https://github.com/coolender/vs_md_tool/releases)
 
 > 💡 **U 盘便携模式**：在 Windows 绿色版 `vsmreader.exe` 同级目录新建一个空的 `portable.txt`，设置、书签、草稿与 AI 缓存全部自动保存在 exe 旁的 `data/` 文件夹，随身带走不留痕迹。
+
+---
+
+## 🎬 界面预览与 90 秒入门视频
+
+![VsMReader 动态功能导览](docs/media/vsmreader-tour.gif)
+
+- **▶️ [90 秒中文配音入门视频教程（1280×720 · 1.38 MB MP4）](docs/media/vsmreader-quickstart.mp4)** — 零基础带你走完分栏公式、18 款模板、挖空背诵、长辈大字听书、SVG 看板、套图变现、公众号排版、付费墙与 AI/Git。
+- **📚 [《VsMReader v0.6.0 完整功能手册》（含时间轴章节与全快捷键表）](docs/USER_MANUAL_CN.md)**
+
+<details>
+<summary><b>📸 点击展开 6 张实拍功能截图</b></summary>
+
+| 分栏阅读与 KaTeX 公式 | 挖空背诵遮罩与空白默写卷 |
+|---|---|
+| ![分栏阅读与公式](docs/media/01-split-math.png) | ![挖空背诵遮罩](docs/media/02-cloze-recall.png) |
+
+| 全人群场景空间（18 款模板） | 长辈大字暖纸护眼模式 |
+|---|---|
+| ![全人群场景空间](docs/media/03-persona-hub.png) | ![长辈大字护眼](docs/media/04-elder-care.png) |
+
+| 表格与打卡自动 SVG 趋势图 | 创作者变现工坊（1080px 套图） |
+|---|---|
+| ![表格自动 SVG 看板](docs/media/05-tracker-svg.png) | ![创作者变现工坊](docs/media/06-creator-studio.png) |
+
+</details>
 
 ---
 
