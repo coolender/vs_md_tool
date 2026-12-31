@@ -200,6 +200,7 @@ pub fn run() {
             search::list_workspace_files,
             search::read_file_lines,
             search::find_backlinks,
+            search::scan_knowledge_graph,
             tools::detect_coding_tools,
             tools::launch_coding_tool,
             tools::open_file_in_ide,
