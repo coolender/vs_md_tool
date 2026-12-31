@@ -812,7 +812,7 @@
   function startDrag(e: PointerEvent) {
     if (e.button !== 0 || maximized) return;
     const el = e.target as HTMLElement | null;
-    if (el?.closest("button, input, select")) return;
+    if (el?.closest("button, input, select, textarea, a, label")) return;
     e.preventDefault();
     dragging = true;
     document.body.style.userSelect = "none";

@@ -2398,7 +2398,7 @@
   function startFloatDrag(e: PointerEvent) {
     if (e.button !== 0) return;
     const el = e.target as HTMLElement | null;
-    if (el?.closest("button")) return;
+    if (el?.closest("button, select, input, textarea, a, label")) return;
     e.preventDefault();
     draggingFloat = true;
     document.body.style.userSelect = "none";

@@ -64,10 +64,14 @@
   let resizeStartW = 0;
   let resizeStartH = 0;
 
-  // 文件内快速查找
+  // 文件内快速查找与可搜索符号跳转浮层
   let searchQuery = "";
   let searchMatches: number[] = [];
   let matchCursor = -1;
+  let symMenuOpen = false;
+  let symQuery = "";
+  let symIdx = 0;
+  let symInputEl: HTMLInputElement | null = null;
 
   let codeBodyEl: HTMLElement;
   let lastPath = "";
@@ -76,7 +80,7 @@
 
   function centerModal() {
     if (typeof window === "undefined") return;
-    winW = Math.min(800, Math.max(420, Math.round(window.innerWidth * 0.78)));
+    winW = Math.min(920, Math.max(460, Math.round(window.innerWidth * 0.82)));
     winH = Math.min(580, Math.max(320, Math.round(window.innerHeight * 0.76)));
     winX = Math.max(16, Math.round((window.innerWidth - winW) / 2));
     winY = Math.max(16, Math.round((window.innerHeight - winH) / 2));
@@ -116,6 +120,9 @@
       searchQuery = "";
       searchMatches = [];
       matchCursor = -1;
+      symMenuOpen = false;
+      symQuery = "";
+      symIdx = 0;
       fileDiffFiles = [];
       diffError = "";
       histCommits = [];
@@ -165,6 +172,10 @@
     const t = $codePeekTarget;
     if (!t) return;
     peekTab = next;
+    if (next !== "source" && next !== "blame") {
+      symMenuOpen = false;
+      symQuery = "";
+    }
     const dir = fileDirOf(t.path);
     if (!dir) return;
 
@@ -355,10 +366,73 @@
     });
   }
 
+  $: filteredSymbols = (() => {
+    const q = symQuery.trim().toLowerCase();
+    if (!q) return symbols;
+    return symbols.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        s.kind.toLowerCase().includes(q) ||
+        `l${s.line}`.includes(q),
+    );
+  })();
+  $: if (symIdx >= filteredSymbols.length) symIdx = Math.max(0, filteredSymbols.length - 1);
+  $: currentSymbol = (() => {
+    if (activeLine <= 0 || symbols.length === 0) return null;
+    let found: CodeSymbol | null = null;
+    for (const s of symbols) {
+      if (s.line <= activeLine) found = s;
+      else break;
+    }
+    return found;
+  })();
+
+  async function toggleSymMenu() {
+    symMenuOpen = !symMenuOpen;
+    if (symMenuOpen) {
+      symQuery = "";
+      const curIdx = currentSymbol
+        ? symbols.findIndex((s) => s.line === currentSymbol.line)
+        : 0;
+      symIdx = curIdx >= 0 ? curIdx : 0;
+      await tick();
+      symInputEl?.focus();
+    }
+  }
+
+  function jumpToSymbol(sym: CodeSymbol) {
+    activeLine = sym.line;
+    activeEndLine = sym.line;
+    anchorLine = sym.line;
+    symMenuOpen = false;
+    symQuery = "";
+    scrollToLine(sym.line);
+  }
+
+  function handleSymKeydown(e: KeyboardEvent) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      symMenuOpen = false;
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (filteredSymbols.length > 0) symIdx = (symIdx + 1) % filteredSymbols.length;
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (filteredSymbols.length > 0) {
+        symIdx = (symIdx - 1 + filteredSymbols.length) % filteredSymbols.length;
+      }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const target = filteredSymbols[symIdx];
+      if (target) jumpToSymbol(target);
+    }
+  }
+
   function startWinDrag(e: PointerEvent) {
     if (e.button !== 0 || maximized) return;
     const el = e.target as HTMLElement | null;
-    if (el?.closest("button, input")) return;
+    if (el?.closest("button, input, select, textarea, option, label, a, .cp-sym-wrap")) return;
     e.preventDefault();
     draggingWin = true;
     document.body.style.userSelect = "none";
@@ -418,7 +492,16 @@
   on:keydown={(e) => {
     if ($codePeekTarget && e.key === "Escape") {
       e.preventDefault();
-      closeCodePeek();
+      if (symMenuOpen) {
+        symMenuOpen = false;
+      } else {
+        closeCodePeek();
+      }
+    }
+  }}
+  on:pointerdown={(e) => {
+    if (symMenuOpen && !(e.target as HTMLElement | null)?.closest(".cp-sym-wrap")) {
+      symMenuOpen = false;
     }
   }}
 />
@@ -445,27 +528,66 @@
       </div>
 
       <div class="cp-actions">
-        {#if symbols.length > 0 && peekTab === "source"}
-          <select
-            class="cp-sym"
-            value=""
-            on:change={(e) => {
-              const ln = Number(e.currentTarget.value);
-              if (ln > 0) {
-                activeLine = ln;
-                activeEndLine = ln;
-                anchorLine = ln;
-                scrollToLine(ln);
-              }
-              e.currentTarget.value = "";
-            }}
-            title="跳转函数 / 类型 / 类符号"
-          >
-            <option value="">ƒ 符号 ({symbols.length})</option>
-            {#each symbols as sym}
-              <option value={sym.line}>{sym.kind} {sym.name} (L{sym.line})</option>
-            {/each}
-          </select>
+        {#if symbols.length > 0 && (peekTab === "source" || peekTab === "blame")}
+          <!-- svelte-ignore a11y-no-static-element-interactions -->
+          <div class="cp-sym-wrap" on:pointerdown|stopPropagation>
+            <button
+              type="button"
+              class="cp-sym-btn"
+              class:open={symMenuOpen}
+              aria-haspopup="listbox"
+              aria-expanded={symMenuOpen}
+              on:click={() => void toggleSymMenu()}
+              title="跳转函数 / 类型 / 类符号（共 {symbols.length} 个）"
+            >
+              <span class="cp-sym-ico">ƒ</span>
+              <span class="cp-sym-label">{currentSymbol ? currentSymbol.name : "符号"}</span>
+              <span class="cp-sym-cnt">{symbols.length}</span>
+              <span class="cp-sym-caret">▾</span>
+            </button>
+
+            {#if symMenuOpen}
+              <div
+                class="cp-sym-menu"
+                role="listbox"
+                aria-label="符号跳转列表"
+                style="max-height: {Math.max(150, maximized ? 520 : winH - 78)}px;"
+              >
+                <input
+                  bind:this={symInputEl}
+                  bind:value={symQuery}
+                  class="cp-sym-input"
+                  type="text"
+                  placeholder="🔍 筛选符号 ({symbols.length})..."
+                  on:input={() => (symIdx = 0)}
+                  on:keydown={handleSymKeydown}
+                />
+                <div class="cp-sym-list">
+                  {#if filteredSymbols.length === 0}
+                    <div class="cp-sym-empty">无匹配符号</div>
+                  {:else}
+                    {#each filteredSymbols as sym, i (`${sym.line}:${sym.name}`)}
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={i === symIdx}
+                        class="cp-sym-item"
+                        class:selected={i === symIdx}
+                        class:current={currentSymbol?.line === sym.line}
+                        on:mouseenter={() => (symIdx = i)}
+                        on:click={() => jumpToSymbol(sym)}
+                        title="{sym.kind} {sym.name} (L{sym.line})"
+                      >
+                        <span class="cp-sym-kind">{sym.kind}</span>
+                        <span class="cp-sym-name">{sym.name}</span>
+                        <span class="cp-sym-ln">L{sym.line}</span>
+                      </button>
+                    {/each}
+                  {/if}
+                </div>
+              </div>
+            {/if}
+          </div>
         {/if}
 
         <div class="cp-find-wrap">
@@ -716,6 +838,8 @@
     overflow: hidden;
   }
   .cp-head {
+    position: relative;
+    z-index: 12;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -733,6 +857,7 @@
     gap: 6px;
     min-width: 0;
     flex: 1;
+    overflow: hidden;
   }
   .cp-lang-badge {
     padding: 1px 6px;
@@ -749,6 +874,10 @@
     font-size: 13px;
     color: var(--fg);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex-shrink: 1;
   }
   .cp-line-pill {
     padding: 1px 5px;
@@ -765,6 +894,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    flex: 0 10 auto;
+    min-width: 0;
   }
   .cp-actions {
     display: flex;
@@ -916,15 +1047,139 @@
     border-color: var(--accent);
     opacity: 1;
   }
-  .cp-sym {
-    max-width: 150px;
+  .cp-sym-wrap {
+    position: relative;
+    flex-shrink: 0;
+    cursor: default;
+  }
+  .cp-sym-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 172px;
     height: 24px;
-    padding: 0 5px;
+    padding: 0 7px;
     border-radius: 5px;
     border: 1px solid var(--border);
     background: var(--bg);
     color: var(--fg);
-    font-size: 11px;
+    font-size: 11.5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .cp-sym-btn:hover,
+  .cp-sym-btn.open {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .cp-sym-ico {
+    font-style: italic;
+    font-weight: 700;
+    color: var(--accent);
+    flex-shrink: 0;
+  }
+  .cp-sym-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .cp-sym-cnt {
+    font-size: 10px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+  .cp-sym-caret {
+    font-size: 10px;
+    opacity: 0.7;
+    flex-shrink: 0;
+  }
+  .cp-sym-menu {
+    position: absolute;
+    top: calc(100% + 5px);
+    left: 0;
+    z-index: 30;
+    width: min(320px, 72vw);
+    display: flex;
+    flex-direction: column;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated, var(--bg));
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28);
+    overflow: hidden;
+    cursor: default;
+  }
+  .cp-sym-input {
+    width: 100%;
+    padding: 7px 10px;
+    border: none;
+    border-bottom: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+    color: var(--fg);
+    font-size: 12px;
+    outline: none;
+    flex-shrink: 0;
+  }
+  .cp-sym-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .cp-sym-empty {
+    padding: 12px 10px;
+    text-align: center;
+    color: var(--fg-muted);
+    font-size: 11.5px;
+  }
+  .cp-sym-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    text-align: left;
+    padding: 5px 8px;
+    border-radius: 5px;
+    cursor: pointer;
+    font-size: 11.5px;
+    color: var(--fg);
+  }
+  .cp-sym-item.selected {
+    background: var(--accent-soft);
+  }
+  .cp-sym-item.current .cp-sym-name {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .cp-sym-kind {
+    font-size: 10px;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    padding: 0 4px;
+    border-radius: 3px;
+    background: var(--bg-soft);
+    border: 1px solid var(--border-soft);
+    color: var(--fg-muted);
+    flex-shrink: 0;
+  }
+  .cp-sym-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cp-sym-ln {
+    font-size: 10.5px;
+    color: var(--fg-muted);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
   }
   .cp-tabs {
     display: flex;

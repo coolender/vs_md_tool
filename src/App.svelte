@@ -979,7 +979,7 @@
   function startAiFloatDrag(e: PointerEvent) {
     if (e.button !== 0) return;
     const el = e.target as HTMLElement | null;
-    if (el?.closest("button, select, input")) return;
+    if (el?.closest("button, select, input, textarea, a, label")) return;
     e.preventDefault();
     draggingAiFloat = true;
     aiFloatMaximized = false;
@@ -1085,7 +1085,7 @@
   function startExtraWinDrag(windowId: string, e: PointerEvent) {
     if (e.button !== 0) return;
     const el = e.target as HTMLElement | null;
-    if (el?.closest("button, select, input")) return;
+    if (el?.closest("button, select, input, textarea, a, label")) return;
     const win = get(aiFloatingWindows).find((w) => w.windowId === windowId);
     if (!win) return;
     e.preventDefault();
