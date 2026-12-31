@@ -22,6 +22,7 @@
   import { aiConfig, aiPanelOpen, settingsModalRequest } from "../ai/store.ts";
   import { openDocDiffWorkbench } from "../code/gitClient.ts";
   import { openPublishStudio } from "../monetize/profile.ts";
+  import { openPersonaStudio } from "../persona/store.ts";
   import AiSettingsSection from "../ai/AiSettingsSection.svelte";
   import Bookmarks from "./Bookmarks.svelte";
 
@@ -382,6 +383,12 @@
       {$settings.locale === "zh" ? "中" : "En"}
     </button>
     <Bookmarks />
+    <button
+      type="button"
+      class="btn"
+      on:click={() => openPersonaStudio("templates")}
+      title={tr("toolbar.persona.title")}
+    >{$t("toolbar.persona")}</button>
     <button
       type="button"
       class="btn"

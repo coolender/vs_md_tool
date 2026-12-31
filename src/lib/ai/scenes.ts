@@ -79,6 +79,16 @@ export const AI_SKILLS: AiSkillDef[] = [
     desc: "基于当前文档生成 4 道选择题与原文解析",
     category: "read",
   },
+  {
+    id: "studyTutor",
+    name: "名师/顾问",
+    shortLabel: "🎓 辅导",
+    icon: "🎓",
+    slash: "/tutor",
+    usage: "/tutor [cloze|socratic|drill|elder|life|career] [要求]",
+    desc: "初高中精讲/自动划 ==挖空==/变式题/长辈大白话/生活与职场顾问",
+    category: "read",
+  },
 
   // 写作与可视化
   {

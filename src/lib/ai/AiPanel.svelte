@@ -265,6 +265,7 @@
     { cmd: "/xray", usage: "/xray", desc: "三色 X 光重点透视" },
     { cmd: "/guide", usage: "/guide", desc: "生成目录导览与断链巡检" },
     { cmd: "/quiz", usage: "/quiz", desc: "生成费曼自测题" },
+    { cmd: "/tutor", usage: "/tutor [cloze|socratic|drill|elder|life|career] [要求]", desc: "全人群名师精讲/划挖空/变式题/大白话/生活职场顾问" },
     { cmd: "/lens", usage: "/lens <architect|newbie|editor>", desc: "多视角审阅文档" },
     { cmd: "/compact", usage: "/compact [关注点]", desc: "压缩当前对话历史为摘要" },
     { cmd: "/clear", usage: "/clear", desc: "清空当前对话历史" },
@@ -1208,6 +1209,44 @@
     await sendChat(title, prompt, { skipContext: true });
   }
 
+  async function runStudyTutorSkill(rawArg?: string, forcedMode?: string) {
+    if (streaming) return;
+    panelTab = "chat";
+    const { buildPersonaTutorPrompt, parseTutorMode, TUTOR_MODES } = await import(
+      "./skills/personaTutor.ts"
+    );
+    const trimmed = rawArg?.trim() ?? "";
+    let mode = forcedMode ? parseTutorMode(forcedMode) : parseTutorMode("socratic");
+    let extra = trimmed;
+    if (!forcedMode && trimmed) {
+      const sp = trimmed.search(/\s/);
+      const first = sp > 0 ? trimmed.slice(0, sp) : trimmed;
+      const known = ["cloze", "mask", "挖空", "背诵", "socratic", "drill", "quiz", "exam", "出题", "变式", "elder", "senior", "plain", "长辈", "大白话", "life", "women", "family", "生活", "家庭", "career", "men", "star", "gym", "职场", "决策"];
+      if (known.includes(first.toLowerCase())) {
+        mode = parseTutorMode(first);
+        extra = sp > 0 ? trimmed.slice(sp + 1).trim() : "";
+      }
+    }
+    const meta = TUTOR_MODES.find((m) => m.id === mode) ?? TUTOR_MODES[0];
+    const prompt = buildPersonaTutorPrompt({
+      mode,
+      docContent: $doc.content,
+      docPath: $doc.path,
+      instruction: extra || undefined,
+    });
+    if (mode === "cloze") {
+      await runEditPlanStream(
+        `${meta.icon} 自动划考点挖空${extra ? `：${extra}` : ""}`,
+        prompt,
+        "已圈出以下背诵考点（`==挖空==`），应用补丁后点击状态栏「🧠 背诵」即可遮罩自测：",
+      );
+      return;
+    }
+    await sendChat(`${meta.icon} ${meta.shortLabel}${extra ? `：${extra}` : ""}`, prompt, {
+      skipContext: true,
+    });
+  }
+
   async function runWikiLinkerSkill() {
     if (streaming) return;
     if (!$doc.path || !isTauri) {
@@ -1487,6 +1526,10 @@
         void runViralPackSkill(inputText.trim() || undefined);
         if (inputText.trim()) inputText = "";
         break;
+      case "studyTutor":
+        void runStudyTutorSkill(inputText.trim() || undefined);
+        if (inputText.trim()) inputText = "";
+        break;
     }
   }
 
@@ -1749,6 +1792,7 @@
         "- `/git [base..target] [说明]`：只读分析 Git 变更并同步更新文档",
         "- `/verify` / `/guide` / `/wikilink`：源码核验 / 目录导览 / 自动双链织网",
         "- `/summary` / `/mindmap` / `/xray` / `/quiz` / `/lens`：阅读理解工具",
+        "- `/tutor [cloze|socratic|drill|elder|life|career] [要求]`：全人群名师辅导与自动划考点挖空",
         "- `/compact [关注点]` / `/clear` / `/new` / `/newwin`：会话压缩、清空与多窗口",
       ].join("\n"),
       createdAt: Date.now(),
@@ -1791,6 +1835,9 @@
         break;
       case "viralPack":
         await runViralPackSkill(act.prompt, act.channel);
+        break;
+      case "studyTutor":
+        await runStudyTutorSkill(act.prompt, act.tutorMode);
         break;
       case "explain":
         await sendChat(`💡 解释选中内容：\n> ${sel}`, `请结合当前文档上下文，通俗清晰地解释下面这段内容（如含公式或代码请逐步拆解）：\n\n${sel}`);
@@ -2374,6 +2421,7 @@
       if (cmd === "xray") { void runXRay(); return; }
       if (cmd === "guide") { void runFolderGuide(); return; }
       if (cmd === "quiz") { void runQuiz(); return; }
+      if (cmd === "tutor") { void runStudyTutorSkill(arg || undefined); return; }
       if (cmd === "lens") {
         const l = arg === "newbie" || arg === "editor" ? arg : "architect";
         void runLens(l);

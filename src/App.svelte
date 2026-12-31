@@ -70,6 +70,10 @@
     loadCreatorProfile,
     openPublishStudio,
   } from "./lib/monetize/profile.ts";
+  import {
+    personaStudioState,
+    openPersonaStudio,
+  } from "./lib/persona/store.ts";
   import type { AiPanelMode } from "./lib/ai/types.ts";
   import Lightbox, { type LightboxItem } from "./lib/components/Lightbox.svelte";
   import { get } from "svelte/store";
@@ -361,6 +365,12 @@
           if (e.shiftKey) {
             e.preventDefault();
             openPublishStudio("cards");
+          }
+          break;
+        case "l":
+          if (e.shiftKey) {
+            e.preventDefault();
+            openPersonaStudio("templates");
           }
           break;
         case "g":
@@ -1376,6 +1386,19 @@
   {#if $publishStudioState}
     {#await import("./lib/components/PublishStudioModal.svelte") then { default: PublishStudioModal }}
       <PublishStudioModal
+        getPreviewContainer={() => editorPaneRef?.getPreviewContainer?.() ?? null}
+        onInsertText={(snippet) => {
+          const cur = $doc.content;
+          const sep = cur.endsWith("\n") ? "" : "\n";
+          applyAiDocEdit(`${cur}${sep}${snippet}`);
+        }}
+      />
+    {/await}
+  {/if}
+
+  {#if $personaStudioState}
+    {#await import("./lib/components/PersonaStudioModal.svelte") then { default: PersonaStudioModal }}
+      <PersonaStudioModal
         getPreviewContainer={() => editorPaneRef?.getPreviewContainer?.() ?? null}
         onInsertText={(snippet) => {
           const cur = $doc.content;
