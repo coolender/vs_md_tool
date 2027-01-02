@@ -184,9 +184,14 @@ jobs:
       - name: Enable cleartext traffic for LAN Drop & local NAS WebDAV
         run: |
           MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ] && ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
-            sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
+          if [ -f "$MANIFEST" ]; then
+            if grep -q "usesCleartextTraffic" "$MANIFEST"; then
+              sed -i 's/android:usesCleartextTraffic="[^"]*"/android:usesCleartextTraffic="true"/g' "$MANIFEST"
+            else
+              sed -i 's/<application\b/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
+            fi
           fi
+          grep -n "usesCleartextTraffic" "$MANIFEST" || true
 
       - name: Build Android ARM64 APK
         run: pnpm tauri android build --apk --target aarch64 --ci

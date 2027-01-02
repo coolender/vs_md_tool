@@ -209,8 +209,8 @@ fn mobile_rustls_config() -> Result<rustls::ClientConfig, String> {
     if let Some(cfg) = CFG.get() {
         return Ok(cfg.clone());
     }
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let _ = provider.clone().install_default();
     let root_store = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
