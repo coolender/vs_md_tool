@@ -30,20 +30,31 @@ fn patch_ios_info_plist() {
         }
         dict.insert("UIBackgroundModes".into(), plist::Value::Array(modes));
 
-        dict.entry("NSLocalNetworkUsageDescription".into())
-            .or_insert_with(|| {
+        if !dict.contains_key("NSLocalNetworkUsageDescription") {
+            dict.insert(
+                "NSLocalNetworkUsageDescription".into(),
                 plist::Value::String(
                     "VsMReader 使用局域网与同一 Wi-Fi 下的设备扫码互传书籍及连接本地 NAS WebDAV。"
                         .into(),
-                )
-            });
+                ),
+            );
+        }
 
-        dict.entry("ITSAppUsesNonExemptEncryption".into())
-            .or_insert(plist::Value::Boolean(false));
-        dict.entry("UIFileSharingEnabled".into())
-            .or_insert(plist::Value::Boolean(true));
-        dict.entry("LSSupportsOpeningDocumentsInPlace".into())
-            .or_insert(plist::Value::Boolean(true));
+        if !dict.contains_key("ITSAppUsesNonExemptEncryption") {
+            dict.insert(
+                "ITSAppUsesNonExemptEncryption".into(),
+                plist::Value::Boolean(false),
+            );
+        }
+        if !dict.contains_key("UIFileSharingEnabled") {
+            dict.insert("UIFileSharingEnabled".into(), plist::Value::Boolean(true));
+        }
+        if !dict.contains_key("LSSupportsOpeningDocumentsInPlace") {
+            dict.insert(
+                "LSSupportsOpeningDocumentsInPlace".into(),
+                plist::Value::Boolean(true),
+            );
+        }
     });
 }
 
