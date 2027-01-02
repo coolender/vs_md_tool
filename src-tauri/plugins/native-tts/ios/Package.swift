@@ -23,10 +23,7 @@ let package = Package(
       dependencies: [
         .byName(name: "Tauri")
       ],
-      path: "Sources",
-      resources: [
-        .process("Resources")
-      ]
+      path: "Sources"
     )
   ]
 )

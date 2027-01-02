@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
@@ -137,9 +138,11 @@ class NativeTtsService : Service() {
     private fun registerNoisyReceiver() {
         if (noisyReceiverRegistered) return
         try {
-            registerReceiver(
+            ContextCompat.registerReceiver(
+                this,
                 noisyReceiver,
-                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED
             )
             noisyReceiverRegistered = true
         } catch (_: Exception) {
@@ -278,7 +281,14 @@ class NativeTtsService : Service() {
         }
         val playPauseLabel = if (snapshot.playing) "暂停" else "继续"
 
-        return Notification.Builder(this, CHANNEL_ID)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+
+        return builder
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(line1)
             .setContentText(line2)
@@ -288,28 +298,28 @@ class NativeTtsService : Service() {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .addAction(
                 Notification.Action.Builder(
-                    android.R.drawable.ic_media_previous,
+                    Icon.createWithResource(this, android.R.drawable.ic_media_previous),
                     "上一句",
                     prevPending
                 ).build()
             )
             .addAction(
                 Notification.Action.Builder(
-                    playPauseIcon,
+                    Icon.createWithResource(this, playPauseIcon),
                     playPauseLabel,
                     togglePending
                 ).build()
             )
             .addAction(
                 Notification.Action.Builder(
-                    android.R.drawable.ic_media_next,
+                    Icon.createWithResource(this, android.R.drawable.ic_media_next),
                     "下一句",
                     nextPending
                 ).build()
             )
             .addAction(
                 Notification.Action.Builder(
-                    android.R.drawable.ic_menu_close_clear_cancel,
+                    Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
                     "停止",
                     stopPending
                 ).build()

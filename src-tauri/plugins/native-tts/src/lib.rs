@@ -134,6 +134,30 @@ impl<R: Runtime> NativeTts<R> {
             .await
             .map_err(|e| e.to_string())
     }
+
+    pub async fn register_listener(
+        &self,
+        event: String,
+        handler: tauri::ipc::Channel<serde_json::Value>,
+    ) -> Result<(), String> {
+        self.0
+            .run_mobile_plugin_async(
+                "registerListener",
+                serde_json::json!({ "event": event, "handler": handler }),
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn remove_listener(&self, event: String, channel_id: u64) -> Result<(), String> {
+        self.0
+            .run_mobile_plugin_async(
+                "removeListener",
+                serde_json::json!({ "event": event, "channelId": channel_id }),
+            )
+            .await
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(not(mobile))]
@@ -198,6 +222,18 @@ impl<R: Runtime> NativeTts<R> {
 
     pub async fn get_state(&self) -> Result<NativeTtsSnapshot, String> {
         Ok(NativeTtsSnapshot::unavailable())
+    }
+
+    pub async fn register_listener(
+        &self,
+        _event: String,
+        _handler: tauri::ipc::Channel<serde_json::Value>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub async fn remove_listener(&self, _event: String, _channel_id: u64) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -298,14 +334,21 @@ mod commands {
     }
 
     #[tauri::command]
-    pub async fn register_listener() -> Result<(), String> {
-        // 移动端由原生 Plugin.registerListener 处理；桌面端安全空操作
-        Ok(())
+    pub async fn register_listener<R: Runtime>(
+        app: AppHandle<R>,
+        event: String,
+        handler: tauri::ipc::Channel<serde_json::Value>,
+    ) -> Result<(), String> {
+        app.native_tts().register_listener(event, handler).await
     }
 
     #[tauri::command]
-    pub async fn remove_listener() -> Result<(), String> {
-        Ok(())
+    pub async fn remove_listener<R: Runtime>(
+        app: AppHandle<R>,
+        event: String,
+        channel_id: u64,
+    ) -> Result<(), String> {
+        app.native_tts().remove_listener(event, channel_id).await
     }
 }
 

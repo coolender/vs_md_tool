@@ -302,7 +302,12 @@ jobs:
           fi
 
       - name: Patch iOS Info.plist & PrivacyInfo.xcprivacy
-        run: node scripts/patch-mobile-gen.mjs
+        run: |
+          node scripts/patch-mobile-gen.mjs
+          if [ -f "src-tauri/gen/apple/project.yml" ]; then
+            (cd src-tauri/gen/apple && xcodegen generate)
+          fi
+          node scripts/patch-mobile-gen.mjs
 
       - name: Build iOS IPA (signed if secrets configured, otherwise unsigned sideload)
         id: ios_pkg
