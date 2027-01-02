@@ -2,8 +2,11 @@ mod ai;
 mod assoc;
 mod commands;
 mod git;
+mod lan_drop;
+mod library;
 mod search;
 mod tools;
+mod webdav;
 
 // Emitter 提供 emit() 方法，桌面（single-instance 回调）与移动端
 // （RunEvent::Opened 转发 intent URL）都需要。所有平台统一引入。
@@ -162,6 +165,7 @@ pub fn run() {
             app.manage(commands::PendingFile::default());
             app.manage(commands::PendingIntents::default());
             app.manage(ai::AiStreamState::default());
+            app.manage(lan_drop::LanDropState::default());
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if let Some(w) = app.get_webview_window("main") {
                 bring_main_window_to_front(&w);
@@ -194,6 +198,19 @@ pub fn run() {
             commands::dir_of,
             commands::get_storage_stats,
             commands::prune_ai_cache,
+            library::library_dir,
+            library::library_list_items,
+            library::library_import_file,
+            library::library_import_base64,
+            lan_drop::lan_drop_start,
+            lan_drop::lan_drop_stop,
+            lan_drop::lan_drop_status,
+            lan_drop::lan_drop_pull_to_library,
+            lan_drop::lan_drop_push_to_peer,
+            webdav::webdav_load_config,
+            webdav::webdav_save_config,
+            webdav::webdav_test_connection,
+            webdav::webdav_sync_now,
             assoc::register_md_association,
             assoc::is_md_association_registered,
             assoc::unregister_md_association,

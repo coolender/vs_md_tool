@@ -15,7 +15,9 @@
   import { theme } from "../theme/theme.ts";
   import { settings, updateSettings } from "../stores/settings.ts";
   import { stepFontSize, resetFontSize } from "../stores/themePrefs.ts";
-  import { isTauri, isMobile, readTextFile } from "../tauri/fs.ts";
+  import { isTauri, isMobile, isContentUri, readTextFile } from "../tauri/fs.ts";
+  import { openLibraryModal, toggleMobileShellPreview } from "../mobile/store.ts";
+  import { libraryDirStore, importActiveTabToLibrary } from "../mobile/libraryVault.ts";
   import { extractOutline } from "../markdown/parser.ts";
   import { PERSONA_TEMPLATES } from "../persona/templates.ts";
   import { openPersonaStudio, toggleClozeMode, setElderCareMode } from "../persona/store.ts";
@@ -53,14 +55,14 @@
   ];
 
   function docDir(p: string | null): string | null {
-    if (!p) return null;
+    if (!p || isContentUri(p)) return null;
     const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
     return i > 0 ? p.slice(0, i) : null;
   }
 
   async function loadFolderFilesIfNeeded() {
-    if (!isTauri || isMobile) return;
-    const dir = docDir($doc.path);
+    if (!isTauri) return;
+    const dir = docDir($doc.path) ?? ($libraryDirStore || null);
     if (!dir || dir === loadedDir) return;
     loadedDir = dir;
     try {
@@ -149,6 +151,63 @@
 
   $: allItems = (() => {
     const items: PaletteItem[] = [
+      {
+        id: "cmd-library-shelf",
+        category: "command",
+        icon: "📚",
+        title: "打开本地书架 Vault",
+        subtitle: "管理内置书架电子书、笔记与阅读进度（支持移动端离线检索与图谱）",
+        keywords: "library shelf vault books 书架 图书 导入",
+        priority: 28,
+        run: () => openLibraryModal("shelf"),
+      },
+      {
+        id: "cmd-library-import-active",
+        category: "command",
+        icon: "📥",
+        title: "将当前文档收入本地书架",
+        subtitle: "复制外部文件或 SAF content:// 文档入 app_data_dir/library/",
+        keywords: "import shelf library vault 收入书架 入架",
+        priority: 25,
+        run: async () => {
+          try {
+            const item = await importActiveTabToLibrary();
+            if (item) alert(`已收入本地书架：${item.name}`);
+          } catch (e) {
+            alert(`收入书架失败：${String(e)}`);
+          }
+        },
+      },
+      {
+        id: "cmd-lan-drop",
+        category: "command",
+        icon: "📲",
+        title: "开启局域网扫码秒传（LAN Drop）",
+        subtitle: "零云服务器 · 临时随机 Token 二维码 · 手机直传 .epub/.mobi/.md",
+        keywords: "lan drop qr wifi transfer 扫码 传书 局域网",
+        priority: 27,
+        run: () => openLibraryModal("landrop"),
+      },
+      {
+        id: "cmd-webdav-sync",
+        category: "command",
+        icon: "☁️",
+        title: "WebDAV 同步笔记与阅读进度",
+        subtitle: "坚果云 / Nextcloud / 群晖 NAS / Alist 双向同步与进度合并",
+        keywords: "webdav sync jianguoyun nextcloud nas 同步 坚果云",
+        priority: 26,
+        run: () => openLibraryModal("webdav"),
+      },
+      {
+        id: "cmd-mobile-preview-toggle",
+        category: "command",
+        icon: "📱",
+        title: "切换移动端拇指 UI 预览",
+        subtitle: "在桌面端一键体验底部拇指导航栏与移动端抽屉布局",
+        keywords: "mobile thumb ui shell preview 移动端 手机 预览",
+        priority: 20,
+        run: () => toggleMobileShellPreview(),
+      },
       {
         id: "cmd-brain-graph",
         category: "command",

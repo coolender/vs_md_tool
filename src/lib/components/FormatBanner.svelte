@@ -7,13 +7,34 @@
     savePdfCompanionNote,
   } from "../formats/loader.ts";
   import { openTtsBar } from "../persona/ttsReader.ts";
+  import { isTauri } from "../tauri/fs.ts";
+  import {
+    libraryDirStore,
+    importActiveTabToLibrary,
+    isPathInLibrary,
+  } from "../mobile/libraryVault.ts";
   import { basename } from "../utils.ts";
 
   let converting = false;
   let savingNote = false;
+  let shelfBusy = false;
 
   $: bookState = $activeBooks[$activeId] ?? null;
   $: formatKind = $activeTab.formatKind ?? "markdown";
+  $: alreadyInShelf = isPathInLibrary($activeTab.path, $libraryDirStore);
+
+  async function handleAddToShelf() {
+    if (shelfBusy || !isTauri) return;
+    shelfBusy = true;
+    try {
+      const item = await importActiveTabToLibrary($activeId);
+      if (item) alert(`已收入本地书架：${item.name}`);
+    } catch (e) {
+      alert("收入书架失败：" + String(e));
+    } finally {
+      shelfBusy = false;
+    }
+  }
 
   async function handlePrev() {
     if (!bookState || bookState.loading || bookState.chapterIndex <= 0) return;
@@ -104,6 +125,19 @@
         on:click={openTtsBar}
         title="打开全局悬浮听书条并朗读当前章（读完自动连播下一章）"
       >🎧 听书</button>
+      {#if isTauri}
+        {#if alreadyInShelf}
+          <span class="fb-hint">📚 已在书架</span>
+        {:else}
+          <button
+            type="button"
+            class="fb-btn"
+            disabled={shelfBusy}
+            on:click={() => void handleAddToShelf()}
+            title="将此电子书收入本地书架 Vault（支持跨端同步与进度记忆）"
+          >{shelfBusy ? "入架中…" : "📥 收入书架"}</button>
+        {/if}
+      {/if}
       <button
         type="button"
         class="fb-btn primary"
@@ -133,6 +167,15 @@
         on:click={openTtsBar}
         title="打开全局悬浮听书条朗读当前文档"
       >🎧 听书</button>
+      {#if isTauri && !alreadyInShelf}
+        <button
+          type="button"
+          class="fb-btn"
+          disabled={shelfBusy}
+          on:click={() => void handleAddToShelf()}
+          title="将此文档收入本地书架 Vault"
+        >{shelfBusy ? "入架中…" : "📥 收入书架"}</button>
+      {/if}
       <button
         type="button"
         class="fb-btn primary"
@@ -170,6 +213,15 @@
         class:active={$mode === "split"}
         on:click={() => mode.set("split")}
       >📝 左 PDF · 右伴读笔记</button>
+      {#if isTauri && !alreadyInShelf}
+        <button
+          type="button"
+          class="fb-btn"
+          disabled={shelfBusy}
+          on:click={() => void handleAddToShelf()}
+          title="将此 PDF 收入本地书架 Vault"
+        >{shelfBusy ? "入架中…" : "📥 收入书架"}</button>
+      {/if}
       <button
         type="button"
         class="fb-btn primary"

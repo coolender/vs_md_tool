@@ -187,6 +187,14 @@ export function markSaved(path: string, tabId?: string) {
   recordSave(id);
 }
 
+/** 仅重绑定标签的文件路径与名称（保留电子书/PDF/只读源元数据，供「一键收入书架」使用） */
+export function rebindTabPath(tabId: string, newPath: string): void {
+  const name = newPath.split(/[\\/]/).pop() ?? newPath;
+  tabs.update((ls) =>
+    ls.map((t) => (t.id === tabId ? { ...t, path: newPath, name } : t)),
+  );
+}
+
 /** 写入 PDF 伴读笔记到 <pdfPath>.notes.md（桌面端直接写盘，浏览器回退下载） */
 export async function saveCompanionNoteForTab(tab: Tab): Promise<string | null> {
   if (!tab.path) return null;

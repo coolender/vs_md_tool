@@ -201,7 +201,30 @@ fn normalize_endpoint(base_url: &str, protocol: &str) -> String {
     }
 }
 
-fn build_client(
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn mobile_rustls_config() -> Result<rustls::ClientConfig, String> {
+    use std::sync::{Arc, OnceLock};
+
+    static CFG: OnceLock<rustls::ClientConfig> = OnceLock::new();
+    if let Some(cfg) = CFG.get() {
+        return Ok(cfg.clone());
+    }
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let _ = provider.clone().install_default();
+    let root_store = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let mut cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("初始化移动端 TLS 协议失败: {e}"))?
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let _ = CFG.set(cfg.clone());
+    Ok(cfg)
+}
+
+pub(crate) fn build_http_client(
     target_url: &str,
     proxy_url: Option<&str>,
     timeout_secs: u64,
@@ -209,6 +232,10 @@ fn build_client(
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(timeout_secs));
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        builder = builder.tls_backend_preconfigured(mobile_rustls_config()?);
+    }
     if is_loopback_url(target_url) {
         builder = builder.no_proxy();
     } else if let Some(raw) = proxy_url {
@@ -221,6 +248,14 @@ fn build_client(
     builder
         .build()
         .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))
+}
+
+fn build_client(
+    target_url: &str,
+    proxy_url: Option<&str>,
+    timeout_secs: u64,
+) -> Result<reqwest::Client, String> {
+    build_http_client(target_url, proxy_url, timeout_secs)
 }
 
 fn apply_auth_headers(

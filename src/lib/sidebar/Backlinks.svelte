@@ -1,6 +1,7 @@
 <script lang="ts">
   import { doc } from "../stores/doc.ts";
-  import { isTauri } from "../tauri/fs.ts";
+  import { isTauri, isContentUri } from "../tauri/fs.ts";
+  import { libraryDirStore } from "../mobile/libraryVault.ts";
   import { tr } from "../i18n/index.ts";
   import { openBrainHub } from "../brain/store.ts";
 
@@ -22,12 +23,12 @@
   let err = "";
 
   function docDir(path: string | null): string | null {
-    if (!path) return null;
+    if (!path || isContentUri(path)) return null;
     const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
     return i > 0 ? path.slice(0, i) : null;
   }
 
-  $: activeDir = customScopeDir ?? docDir($doc.path);
+  $: activeDir = customScopeDir ?? docDir($doc.path) ?? ($libraryDirStore || null);
 
   $: if ($doc.path !== lastDocPath) {
     lastDocPath = $doc.path;

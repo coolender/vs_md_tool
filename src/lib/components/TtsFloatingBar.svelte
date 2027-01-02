@@ -18,6 +18,7 @@
   import { aiConfig, updateAiConfig, DEFAULT_AI_TTS } from "../ai/store.ts";
   import { activeBooks } from "../formats/bookStore.ts";
   import { activeId } from "../stores/doc.ts";
+  import { isMobileShell } from "../mobile/store.ts";
 
   export let onRequestStart: () => void = () => {};
 
@@ -84,8 +85,9 @@
     const maxX = Math.max(8, window.innerWidth - w - 8);
     const maxY = Math.max(8, window.innerHeight - h - 8);
     if (!initializedPos) {
+      const bottomGap = $isMobileShell ? 76 : 42;
       posX = Math.max(8, Math.round((window.innerWidth - w) / 2));
-      posY = Math.max(8, window.innerHeight - h - 42);
+      posY = Math.max(8, window.innerHeight - h - bottomGap);
       initializedPos = true;
       return;
     }

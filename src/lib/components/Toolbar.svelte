@@ -32,6 +32,12 @@
   import { openBrainHub } from "../brain/store.ts";
   import { openSlideDeck } from "../deck/store.ts";
   import { openCommandPalette } from "../command/store.ts";
+  import { isMobileShell, mobileTocOpen, openLibraryModal } from "../mobile/store.ts";
+  import {
+    libraryDirStore,
+    importActiveTabToLibrary,
+    isPathInLibrary,
+  } from "../mobile/libraryVault.ts";
   import { ttsBarVisible, ttsState, openTtsBar, closeTtsBar } from "../persona/ttsReader.ts";
   import AiSettingsSection from "../ai/AiSettingsSection.svelte";
   import Bookmarks from "./Bookmarks.svelte";
@@ -50,6 +56,22 @@
   let showOpenMenu = false;
   let showExportMenu = false;
   let showSettings = false;
+  let importingShelf = false;
+
+  $: inLibrary = isPathInLibrary($doc.path, $libraryDirStore);
+
+  async function handleQuickImportToLibrary() {
+    if (importingShelf || !isTauri) return;
+    importingShelf = true;
+    try {
+      const item = await importActiveTabToLibrary();
+      if (item) alert(`已收入本地书架：${item.name}`);
+    } catch (e) {
+      alert("收入书架失败: " + String(e));
+    } finally {
+      importingShelf = false;
+    }
+  }
 
   $: if ($settingsModalRequest.open) {
     const focusAi = $settingsModalRequest.focusAi;
@@ -256,6 +278,58 @@
 
 <svelte:window on:click={handleWindowClick} />
 
+{#if $isMobileShell}
+  <header class="toolbar mobile-topbar">
+    <div class="group">
+      <button type="button" class="btn icon mob-btn" on:click={handleOpen} title={tr("toolbar.open")} aria-label={tr("toolbar.open")}>📂</button>
+      {#if isTauri && !inLibrary}
+        <button
+          type="button"
+          class="btn mob-chip"
+          disabled={importingShelf}
+          on:click={() => void handleQuickImportToLibrary()}
+          title="将当前文档一键收入内置书架"
+        >{importingShelf ? "…" : "📥 入架"}</button>
+      {/if}
+    </div>
+
+    <button
+      type="button"
+      class="title mob-title"
+      on:click={() => mobileTocOpen.update((v) => !v)}
+      title="点击展开目录与书架文件"
+    >
+      {basename($doc.path ?? tr("doc.untitled"))}{#if $doc.dirty}<span class="dirty">{$t("toolbar.dirty")}</span>{/if}
+    </button>
+
+    <div class="group">
+      {#if !$doc.readOnlySource && $doc.dirty}
+        <button type="button" class="btn primary mob-save" on:click={handleSave} title={tr("toolbar.save")}>保存</button>
+      {/if}
+      <button
+        type="button"
+        class="btn icon mob-btn"
+        on:click={() => openLibraryModal("landrop")}
+        title="局域网扫码传书 / WebDAV 同步"
+        aria-label="传书同步"
+      >📲</button>
+      <button
+        type="button"
+        class="btn icon mob-btn"
+        on:click={() => openCommandPalette("")}
+        title={tr("toolbar.palette.title")}
+        aria-label={tr("toolbar.palette.title")}
+      >⌘</button>
+      <button
+        type="button"
+        class="btn icon mob-btn"
+        on:click={() => (showSettings = true)}
+        title={tr("toolbar.settings")}
+        aria-label={tr("toolbar.settings")}
+      >⚙</button>
+    </div>
+  </header>
+{:else}
 <header class="toolbar">
   <div class="group">
     <button class="btn" on:click={handleNew} title={tr("toolbar.new")}>{$t("toolbar.new")}</button>
@@ -441,6 +515,13 @@
     <button
       type="button"
       class="btn icon"
+      on:click={() => openLibraryModal("shelf")}
+      title={tr("toolbar.library.title")}
+      aria-label={tr("toolbar.library.title")}
+    >📚</button>
+    <button
+      type="button"
+      class="btn icon"
       on:click={() => openCommandPalette("")}
       title={tr("toolbar.palette.title")}
       aria-label={tr("toolbar.palette.title")}
@@ -499,6 +580,7 @@
     {/if}
   </div>
 </header>
+{/if}
 
 {#if showSettings}
   <div class="overlay" on:click={() => (showSettings = false)} role="presentation">
@@ -596,6 +678,37 @@
     background: var(--bg);
     border-bottom: 1px solid var(--border-soft);
     flex-shrink: 0;
+  }
+  .toolbar.mobile-topbar {
+    height: calc(var(--titlebar-h) + var(--safe-top));
+    padding-top: var(--safe-top);
+    padding-left: 0.4rem;
+    padding-right: 0.4rem;
+  }
+  .mob-btn {
+    width: 34px !important;
+    height: 34px !important;
+    font-size: 16px !important;
+  }
+  .mob-chip {
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .mob-save {
+    height: 30px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+  .mob-title {
+    font-weight: 600;
+    color: var(--fg);
+    min-height: 34px;
+    cursor: pointer;
   }
   .group {
     display: flex;

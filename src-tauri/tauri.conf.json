@@ -15,7 +15,7 @@
         "title": "VsMReader",
         "width": 1100,
         "height": 720,
-        "minWidth": 720,
+        "minWidth": 360,
         "minHeight": 480,
         "center": true,
         "resizable": true,

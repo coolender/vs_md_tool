@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from "svelte";
-  import { isTauri, isMobile } from "../tauri/fs.ts";
+  import { isTauri, isMobile, isContentUri } from "../tauri/fs.ts";
   import { openDocumentFromPath } from "../formats/loader.ts";
   import { getFormatIcon, isFileTreeDocPath } from "../formats/detector.ts";
   import { pushRecent } from "../stores/recent.ts";
   import { doc, openFileInTab, syncTabsAfterRename, syncTabsAfterDelete } from "../stores/doc.ts";
+  import { libraryDirStore, initLibraryVault, libraryRevision } from "../mobile/libraryVault.ts";
   import { isCodeFilePath, openCodePeek } from "../ai/codePeek.ts";
   import { t, tr } from "../i18n/index.ts";
   import {
@@ -31,6 +32,7 @@
   let deepSearching = false;
   let filterTimer: ReturnType<typeof setTimeout> | null = null;
   let lastAutoDocPath = "";
+  let lastLibRev = 0;
 
   // 右键菜单状态
   let ctxMenu: {
@@ -76,8 +78,13 @@
   }
 
   function currentDocDir(): string {
-    if (!$doc.path) return "";
+    if (!$doc.path || isContentUri($doc.path)) return "";
     return parentOfTreePath($doc.path);
+  }
+
+  async function openLibraryRoot() {
+    const dir = $libraryDirStore || (await initLibraryVault());
+    if (dir) await loadRoot(dir);
   }
 
   function shortName(path: string): string {
@@ -392,11 +399,12 @@
   }
 
   onMount(() => {
-    if (isMobile) return;
     const d = currentDocDir();
-    if (d) {
+    if (d && !isMobile) {
       lastAutoDocPath = $doc.path ?? "";
       void loadRoot(d);
+    } else if (isTauri) {
+      void openLibraryRoot();
     }
   });
 
@@ -404,16 +412,26 @@
     if (filterTimer) clearTimeout(filterTimer);
   });
 
+  // 书架导入/同步后自动刷新
+  $: if ($libraryRevision !== lastLibRev) {
+    lastLibRev = $libraryRevision;
+    if (root && $libraryDirStore && sameTreePath(root, $libraryDirStore)) {
+      void refreshTree();
+    }
+  }
+
   // 文档切换：若仍在当前根目录树内，保持根目录稳定并自动展开祖先文件夹；否则切换根目录
-  $: if (isTauri && !isMobile && $doc.path && $doc.path !== lastAutoDocPath) {
+  $: if (isTauri && $doc.path && $doc.path !== lastAutoDocPath) {
     lastAutoDocPath = $doc.path;
     const d = currentDocDir();
-    if (d) {
+    if (d && !isMobile) {
       if (!root || !isPathInsideDir($doc.path, root)) {
         void loadRoot(d);
       } else {
         void revealDocInTree($doc.path);
       }
+    } else if (!root && $libraryDirStore) {
+      void loadRoot($libraryDirStore);
     }
   }
 </script>
@@ -422,11 +440,9 @@
 
 <!-- svelte-ignore a11y-no-static-element-interactions -->
 <div class="filetree" on:contextmenu={(e) => openContextMenu(e, null)}>
-  {#if isMobile}
-    <div class="empty">{$t("filetree.mobileHint")}</div>
-  {:else}
     <div class="tree-head">
-      <button type="button" class="tool-btn" on:click={goUp} disabled={!root} title={tr("filetree.up")}>↑</button>
+      <button type="button" class="tool-btn" on:click={() => void openLibraryRoot()} disabled={!isTauri} title="切换到内置书架 Vault 目录">📚</button>
+      <button type="button" class="tool-btn" on:click={goUp} disabled={!root || isMobile} title={tr("filetree.up")}>↑</button>
       <span class="path" title={root}>{shortName(root) || tr("filetree.browse")}</span>
       <button
         type="button"
@@ -582,7 +598,6 @@
         {/each}
       {/if}
     {/if}
-  {/if}
 </div>
 
 {#if ctxMenu}

@@ -68,6 +68,10 @@ fn data_dir(app: &AppHandle, portable: bool) -> PathBuf {
     dir
 }
 
+pub(crate) fn app_root_data_dir(app: &AppHandle, portable: bool) -> PathBuf {
+    data_dir(app, portable)
+}
+
 fn recent_file_path(app: &AppHandle, portable: bool) -> PathBuf {
     data_dir(app, portable).join("recent.json")
 }
@@ -122,7 +126,7 @@ pub struct StartupFile {
 }
 
 /// 关联/支持启动打开的扩展名（fileAssociations 仍仅默认关联 md/markdown/mdx）
-const STARTUP_EXTS: [&str; 16] = [
+pub(crate) const STARTUP_EXTS: [&str; 16] = [
     "md", "markdown", "mdx", "txt", "epub", "mobi", "azw3", "fb2", "ipynb", "csv", "tsv", "jsonl",
     "docx", "html", "htm", "pdf",
 ];
@@ -255,6 +259,54 @@ pub(crate) fn encode_base64(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+/// 纯 Rust RFC 4648 Base64 解码（兼容标准 `+`/`/` 与 URL-safe `-`/`_`，自动忽略空白字符）。
+pub(crate) fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    }
+
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() {
+        return Ok(Vec::new());
+    }
+    if cleaned.len() % 4 == 1 {
+        return Err("无效的 Base64 长度".to_string());
+    }
+
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3 + 3);
+    for chunk in cleaned.chunks(4) {
+        let c0 = val(chunk[0]).ok_or_else(|| "Base64 包含非法字符".to_string())?;
+        let c1 = if chunk.len() > 1 {
+            val(chunk[1]).ok_or_else(|| "Base64 包含非法字符".to_string())?
+        } else {
+            return Err("Base64 数据不完整".to_string());
+        };
+        out.push((c0 << 2) | (c1 >> 4));
+
+        if chunk.len() > 2 && chunk[2] != b'=' {
+            let c2 = val(chunk[2]).ok_or_else(|| "Base64 包含非法字符".to_string())?;
+            out.push((c1 << 4) | (c2 >> 2));
+            if chunk.len() > 3 && chunk[3] != b'=' {
+                let c3 = val(chunk[3]).ok_or_else(|| "Base64 包含非法字符".to_string())?;
+                out.push((c2 << 6) | c3);
+            }
+        } else if chunk.len() > 3 && chunk[2] == b'=' && chunk[3] != b'=' {
+            return Err("Base64 填充符无效".to_string());
+        }
+    }
+    Ok(out)
 }
 
 /// 安全读取本地光栅图片（PNG/JPG/WEBP/GIF，<= 4 MB）并返回 Data URL，拒绝 SVG 以防 XSS。
@@ -752,6 +804,19 @@ mod tests {
         assert_eq!(encode_base64(b"fo"), "Zm8=");
         assert_eq!(encode_base64(b"foo"), "Zm9v");
         assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn decode_base64_matches_rfc4648_and_handles_urlsafe_and_whitespace() {
+        assert_eq!(decode_base64("").unwrap(), b"");
+        assert_eq!(decode_base64("Zg==").unwrap(), b"f");
+        assert_eq!(decode_base64("Zm8=").unwrap(), b"fo");
+        assert_eq!(decode_base64("Zm9v").unwrap(), b"foo");
+        assert_eq!(decode_base64("Zm9v\nYmFy").unwrap(), b"foobar");
+        assert_eq!(decode_base64("Zm9v").unwrap(), b"foo");
+        assert_eq!(decode_base64("-_8").unwrap(), vec![0xfb, 0xff]);
+        assert!(decode_base64("abcde").is_err());
+        assert!(decode_base64("Z=AA").is_err());
     }
 
     #[test]

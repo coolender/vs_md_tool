@@ -83,6 +83,13 @@
   } from "./lib/persona/store.ts";
   import { ttsBarVisible, startTtsForContainer } from "./lib/persona/ttsReader.ts";
   import { activeBooks } from "./lib/formats/bookStore.ts";
+  import {
+    isMobileShell,
+    libraryModalState,
+    mobileTocOpen,
+    viewportWidth,
+  } from "./lib/mobile/store.ts";
+  import { initLibraryVault } from "./lib/mobile/libraryVault.ts";
   import { brainHubState, openBrainHub } from "./lib/brain/store.ts";
   import { slideDeckState, openSlideDeck } from "./lib/deck/store.ts";
   import { commandPaletteState, openCommandPalette } from "./lib/command/store.ts";
@@ -158,7 +165,9 @@
     setupSingleInstanceListener();
     setupMobileIntentListener();
     void setupNativeDragDrop();
+    void initLibraryVault();
     void initStartupFiles();
+    viewportWidth.set(window.innerWidth);
     // 文件外部变动检测：移动端沙盒语义不同，暂不启用轮询
     if (!isMobile) startFileWatcher();
   });
@@ -820,10 +829,12 @@
   // 大纲跳转
   function jumpToHeading(id: string) {
     editorPaneRef?.scrollToId?.(id);
+    if ($isMobileShell) mobileTocOpen.set(false);
   }
 
   // 目录全文搜索 / 测验 / 伴生批注点击直达文件某行
   async function jumpToFileLine(path: string, line0: number) {
+    if ($isMobileShell) mobileTocOpen.set(false);
     if (isTauri && !isMobile && isCodeFilePath(path)) {
       const ref = line0 >= 0 ? `${path}#L${line0 + 1}` : path;
       await openCodePeek(ref, $doc.path, docDirPath($doc.path) ? [docDirPath($doc.path)!] : []);
@@ -1080,6 +1091,7 @@
     window.addEventListener("pointercancel", finish);
   }
   function handleWindowResize() {
+    viewportWidth.set(window.innerWidth);
     clampAiFloatRect();
     clampAllAiFloatingWindows();
   }
@@ -1187,7 +1199,7 @@
 
 <svelte:window on:resize={handleWindowResize} />
 
-<div class="app" data-mode={$mode}>
+<div class="app" class:mobile-shell={$isMobileShell} data-mode={$mode}>
   <Toolbar
     onUndo={() => editorPaneRef?.undo?.()}
     onRedo={() => editorPaneRef?.redo?.()}
@@ -1198,10 +1210,31 @@
     onCopyWechat={handleCopyWechat}
     onPrintPdf={() => void handlePrintPdf()}
   />
-  <TabBar />
+  {#if !$isMobileShell}
+    <TabBar />
+  {/if}
 
   <div class="body">
-    {#if $settings.sidebarVisible}
+    {#if $isMobileShell}
+      {#if $mobileTocOpen}
+        <!-- svelte-ignore a11y-click-events-have-key-events, a11y-no-static-element-interactions -->
+        <div class="mobile-drawer-backdrop" on:click={() => mobileTocOpen.set(false)}>
+          <!-- svelte-ignore a11y-click-events-have-key-events, a11y-no-noninteractive-element-interactions -->
+          <aside class="sidebar mobile-drawer" on:click|stopPropagation>
+            <div class="mobile-drawer-head">
+              <span>📑 目录 · 书架文件 · 检索</span>
+              <button
+                type="button"
+                class="mobile-drawer-close"
+                on:click={() => mobileTocOpen.set(false)}
+                aria-label="关闭抽屉"
+              >×</button>
+            </div>
+            <Sidebar bind:this={sidebarRef} onJump={jumpToHeading} onOpenHit={jumpToFileLine} />
+          </aside>
+        </div>
+      {/if}
+    {:else if $settings.sidebarVisible}
       <aside class="sidebar" style="width: {sidebarWidth}px">
         <Sidebar bind:this={sidebarRef} onJump={jumpToHeading} onOpenHit={jumpToFileLine} />
         <button
@@ -1232,23 +1265,29 @@
       <EditorPane bind:this={editorPaneRef} />
     </main>
 
-    {#if $aiConfig.enabled && $aiPanelOpen && aiPanelMode === "docked"}
-      <!-- svelte-ignore a11y-no-static-element-interactions -->
+    {#if $aiConfig.enabled && $aiPanelOpen && ($isMobileShell || aiPanelMode === "docked")}
+      {#if !$isMobileShell}
+        <!-- svelte-ignore a11y-no-static-element-interactions -->
+        <div
+          class="ai-resizer"
+          class:dragging={resizingAiPanel}
+          title="左右拖动调整 AI 面板宽度（双击恢复默认）"
+          on:pointerdown={startAiPanelResize}
+          on:dblclick={resetAiPanelWidth}
+        ></div>
+      {/if}
       <div
-        class="ai-resizer"
-        class:dragging={resizingAiPanel}
-        title="左右拖动调整 AI 面板宽度（双击恢复默认）"
-        on:pointerdown={startAiPanelResize}
-        on:dblclick={resetAiPanelWidth}
-      ></div>
-      <div class="ai-drawer-wrap" style="width: {aiPanelWidth}px">
+        class="ai-drawer-wrap"
+        class:mobile-full={$isMobileShell}
+        style={$isMobileShell ? undefined : `width: ${aiPanelWidth}px`}
+      >
         {#await import("./lib/ai/AiPanel.svelte") then { default: AiPanel }}
           <AiPanel
             instanceId="primary-docked"
             isPrimary={true}
             isFloating={false}
             onToggleFloat={toggleAiPanelMode}
-            isWide={aiPanelWidth >= 560}
+            isWide={!$isMobileShell && aiPanelWidth >= 560}
             onToggleWide={toggleAiPanelWide}
             onJumpHeading={jumpToHeading}
             onJumpLine={(ln) => void editorPaneRef?.scrollToLine?.(ln)}
@@ -1263,7 +1302,13 @@
       </div>
     {/if}
   </div>
-  <StatusBar />
+  {#if $isMobileShell}
+    {#await import("./lib/components/MobileNavBar.svelte") then { default: MobileNavBar }}
+      <MobileNavBar onRequestTtsStart={() => void startGlobalTts()} />
+    {/await}
+  {:else}
+    <StatusBar />
+  {/if}
 
   {#if $aiConfig.enabled && $aiConfig.selectionPopover}
     {#await import("./lib/ai/SelectionPopover.svelte") then { default: SelectionPopover }}
@@ -1273,7 +1318,7 @@
     {/await}
   {/if}
 
-  {#if $aiConfig.enabled && $aiPanelOpen && aiPanelMode === "floating"}
+  {#if $aiConfig.enabled && $aiPanelOpen && !$isMobileShell && aiPanelMode === "floating"}
     <div
       class="ai-float-dialog"
       class:maximized={aiFloatMaximized}
@@ -1489,6 +1534,12 @@
       <TtsFloatingBar onRequestStart={() => void startGlobalTts()} />
     {/await}
   {/if}
+
+  {#if $libraryModalState}
+    {#await import("./lib/components/LibrarySyncModal.svelte") then { default: LibrarySyncModal }}
+      <LibrarySyncModal />
+    {/await}
+  {/if}
 </div>
 
 <style>
@@ -1497,6 +1548,58 @@
     flex-direction: column;
     height: 100%;
     background: var(--bg);
+    padding-left: var(--safe-left);
+    padding-right: var(--safe-right);
+  }
+  .app.mobile-shell .body {
+    position: relative;
+    padding-bottom: calc(var(--mobile-tabbar-h) + var(--safe-bottom));
+  }
+  .mobile-drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 260;
+    background: rgba(15, 23, 42, 0.42);
+    display: flex;
+    align-items: flex-end;
+    padding-bottom: calc(var(--mobile-tabbar-h) + var(--safe-bottom));
+  }
+  .sidebar.mobile-drawer {
+    width: 100%;
+    height: min(76vh, 620px);
+    flex-direction: column;
+    border-radius: 16px 16px 0 0;
+    border-top: 1px solid var(--border);
+    box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.24);
+  }
+  .mobile-drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    font-size: 13.5px;
+    font-weight: 600;
+    border-bottom: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+    flex-shrink: 0;
+  }
+  .mobile-drawer-close {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    font-size: 18px;
+    color: var(--fg-muted);
+  }
+  .ai-drawer-wrap.mobile-full {
+    position: fixed;
+    top: var(--safe-top);
+    left: var(--safe-left);
+    right: var(--safe-right);
+    bottom: calc(var(--mobile-tabbar-h) + var(--safe-bottom));
+    width: 100% !important;
+    z-index: 250;
+    border-left: none;
+    box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.2);
   }
   .body {
     flex: 1;

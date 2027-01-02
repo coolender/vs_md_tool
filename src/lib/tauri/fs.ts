@@ -57,10 +57,20 @@ export async function pickDocumentForOpen(): Promise<OpenRawResult | null> {
   return openFileBrowserRaw();
 }
 
-/** 读取任意路径的原始二进制字节（桌面端走 Tauri ipc::Response 零 JSON 开销；移动端走 plugin-fs） */
+/** 是否为 Android SAF content:// URI（须走 plugin-fs，普通沙盒路径走 Rust 命令） */
+export function isContentUri(path: string): boolean {
+  return /^content:\/\//i.test(path.trim());
+}
+
+function shouldUseMobilePluginFs(path: string): boolean {
+  const trimmed = path.trim();
+  return isMobile && (isContentUri(trimmed) || /^file:\/\//i.test(trimmed));
+}
+
+/** 读取任意路径的原始二进制字节（常规路径走 Tauri ipc::Response 零 JSON 开销；SAF/content URI 走 plugin-fs） */
 export async function readBinaryFile(path: string): Promise<Uint8Array> {
   if (isTauri) {
-    if (isMobile) {
+    if (shouldUseMobilePluginFs(path)) {
       const fsMod = await import("@tauri-apps/plugin-fs");
       const raw = await fsMod.readFile(path);
       return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
@@ -91,7 +101,7 @@ export async function openFile(): Promise<OpenResult | null> {
     });
     if (!path || Array.isArray(path)) return null;
     let content: string;
-    if (isMobile) {
+    if (shouldUseMobilePluginFs(path)) {
       const fsMod = await import("@tauri-apps/plugin-fs");
       content = await fsMod.readTextFile(path);
     } else {
@@ -118,8 +128,8 @@ export async function openDirectory(
 /** 读取指定路径文件内容（用于最近文件、二次双击打开等） */
 export async function readTextFile(path: string): Promise<string> {
   if (isTauri) {
-    // 移动端：path 可能是 SAF content URI，走 fs 插件（已适配）。
-    if (isMobile) {
+    // 移动端仅 SAF content:// 与 file:// 走 fs 插件；内置书架 library/ 等常规沙盒路径走 Rust 命令。
+    if (shouldUseMobilePluginFs(path)) {
       const fsMod = await import("@tauri-apps/plugin-fs");
       return fsMod.readTextFile(path);
     }
@@ -139,8 +149,8 @@ export async function saveFile(
       target = await saveDialog({ filters: MARKDOWN_FILTERS });
       if (!target) return null;
     }
-    if (isMobile) {
-      // 移动端 target 可能是 SAF content URI，走 fs 插件。
+    if (shouldUseMobilePluginFs(target)) {
+      // 移动端 target 为 SAF content:// 或 file:// 时走 fs 插件；书架内常规路径走 Rust 原子写入。
       const fsMod = await import("@tauri-apps/plugin-fs");
       await fsMod.writeTextFile(target, content);
     } else {
@@ -157,7 +167,7 @@ export async function saveAsFile(content: string): Promise<string | null> {
   if (isTauri) {
     const target = await saveDialog({ filters: MARKDOWN_FILTERS });
     if (!target) return null;
-    if (isMobile) {
+    if (shouldUseMobilePluginFs(target)) {
       const fsMod = await import("@tauri-apps/plugin-fs");
       await fsMod.writeTextFile(target, content);
     } else {

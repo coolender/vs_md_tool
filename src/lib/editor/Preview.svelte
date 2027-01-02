@@ -11,6 +11,14 @@
   import { resolvedTheme } from "../theme/theme.ts";
   import { isTauri, readTextFile } from "../tauri/fs.ts";
   import { tr } from "../i18n/index.ts";
+  import { isMobileShell } from "../mobile/store.ts";
+  import {
+    computePinchFontSize,
+    detectChapterSwipe,
+    detectEdgeTap,
+    touchDistance,
+  } from "../mobile/gestures.ts";
+  import { themePrefs, updateThemePrefs, MIN_FONT_SIZE, MAX_FONT_SIZE } from "../stores/themePrefs.ts";
   import Lightbox, { type LightboxItem } from "../components/Lightbox.svelte";
   import PreviewFind from "./PreviewFind.svelte";
   import { aiConfig, aiPanelOpen, activeXRay, getActiveProfile, getLinkedReposForDoc } from "../ai/store.ts";
@@ -70,6 +78,131 @@
   let readProgress = 0;
   let showBackTop = false;
   let scrollRaf: number | null = null;
+  let pinchHudText = "";
+  let pinchHudTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // 触摸手势状态（双指捏合调字号 + 电子书滑屏/边缘轻点翻章）
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchStartMs = 0;
+  let touchWasMulti = false;
+  let touchInsideScrollable = false;
+  let touchInteractive = false;
+  let pinchStartDist = 0;
+  let pinchStartFontSize = 16;
+
+  function showPinchHud(size: number) {
+    pinchHudText = `${size}px`;
+    if (pinchHudTimer) clearTimeout(pinchHudTimer);
+    pinchHudTimer = setTimeout(() => {
+      pinchHudText = "";
+      pinchHudTimer = null;
+    }, 850);
+  }
+
+  function handleTouchStart(e: TouchEvent) {
+    const target = e.target as HTMLElement | null;
+    if (e.touches.length === 2) {
+      touchWasMulti = true;
+      pinchStartDist = touchDistance(
+        { x: e.touches[0].clientX, y: e.touches[0].clientY },
+        { x: e.touches[1].clientX, y: e.touches[1].clientY },
+      );
+      pinchStartFontSize = $themePrefs.readingFontSize;
+      return;
+    }
+    if (e.touches.length === 1) {
+      const t0 = e.touches[0];
+      touchStartX = t0.clientX;
+      touchStartY = t0.clientY;
+      touchStartMs = Date.now();
+      touchWasMulti = false;
+      pinchStartDist = 0;
+      touchInsideScrollable = Boolean(
+        target?.closest("pre, table, .code-block, .katex-display, .mermaid, input, textarea, select"),
+      );
+      touchInteractive = Boolean(
+        target?.closest("a, button, input, textarea, select, mark, code, .mermaid, img, .tts-para-hover-btn, .ebook-chapter-nav, .study-care-bar, .xray-bar"),
+      );
+    }
+  }
+
+  function handleTouchMove(e: TouchEvent) {
+    if (e.touches.length === 2 && pinchStartDist >= 24) {
+      const dist = touchDistance(
+        { x: e.touches[0].clientX, y: e.touches[0].clientY },
+        { x: e.touches[1].clientX, y: e.touches[1].clientY },
+      );
+      const next = computePinchFontSize(
+        pinchStartFontSize,
+        pinchStartDist,
+        dist,
+        MIN_FONT_SIZE,
+        MAX_FONT_SIZE,
+      );
+      if (next !== null) {
+        e.preventDefault();
+        if (next !== $themePrefs.readingFontSize) {
+          updateThemePrefs({ readingFontSize: next });
+        }
+        showPinchHud(next);
+      }
+    }
+  }
+
+  function handleTouchEnd(e: TouchEvent) {
+    const bk = get(activeBooks)[tabId];
+    if (!bk || bk.loading || bk.book.chapters.length <= 1 || e.changedTouches.length !== 1) {
+      if (e.touches.length === 0) pinchStartDist = 0;
+      return;
+    }
+    const endT = e.changedTouches[0];
+    const durationMs = Date.now() - touchStartMs;
+    const swipe = detectChapterSwipe({
+      startX: touchStartX,
+      startY: touchStartY,
+      endX: endT.clientX,
+      endY: endT.clientY,
+      durationMs,
+      wasMultiTouch: touchWasMulti,
+      insideScrollableBlock: touchInsideScrollable,
+    });
+    if (swipe) {
+      const nextIdx = swipe === "next" ? bk.chapterIndex + 1 : bk.chapterIndex - 1;
+      if (nextIdx >= 0 && nextIdx < bk.book.chapters.length) {
+        void switchBookChapter(tabId, nextIdx);
+      }
+      return;
+    }
+
+    if ($isMobileShell && scrollEl) {
+      const rect = scrollEl.getBoundingClientRect();
+      const hasSel = Boolean(window.getSelection()?.toString().trim());
+      const tapDir = detectEdgeTap({
+        clientX: endT.clientX,
+        clientY: endT.clientY,
+        startX: touchStartX,
+        startY: touchStartY,
+        durationMs,
+        rectLeft: rect.left,
+        rectWidth: rect.width,
+        wasMultiTouch: touchWasMulti,
+        hasSelection: hasSel,
+        isInteractiveTarget: touchInteractive,
+      });
+      if (tapDir) {
+        const nextIdx = tapDir === "next" ? bk.chapterIndex + 1 : bk.chapterIndex - 1;
+        if (nextIdx >= 0 && nextIdx < bk.book.chapters.length) {
+          void switchBookChapter(tabId, nextIdx);
+        }
+      }
+    }
+  }
+
+  function handleTouchCancel() {
+    pinchStartDist = 0;
+    touchWasMulti = true;
+  }
 
   function onPreviewScroll() {
     if (scrollRaf !== null) return;
@@ -1020,6 +1153,7 @@
     io?.disconnect();
     io = null;
     if (scrollRaf !== null) cancelAnimationFrame(scrollRaf);
+    if (pinchHudTimer) clearTimeout(pinchHudTimer);
     if ($ttsState.playing || $ttsState.paused) stopTts({ preserveBreakpoint: true });
     // 卸载前存出当前标签滚动位置
     if (lastTabId && scrollEl) previewScrollTops.set(lastTabId, scrollEl.scrollTop);
@@ -1032,6 +1166,7 @@
 <div
   class="preview-scroll"
   class:full={mode === "read"}
+  class:mobile-pad={$isMobileShell}
   class:cloze-active={$clozeMode.active}
   bind:this={scrollEl}
   on:scroll={onPreviewScroll}
@@ -1040,7 +1175,14 @@
   on:pointermove={handlePreviewPointerMove}
   on:pointerleave={handlePreviewPointerLeave}
   on:contextmenu={handlePreviewContextMenu}
+  on:touchstart={handleTouchStart}
+  on:touchmove={handleTouchMove}
+  on:touchend={handleTouchEnd}
+  on:touchcancel={handleTouchCancel}
 >
+  {#if pinchHudText}
+    <div class="pinch-font-hud" aria-live="polite">{pinchHudText}</div>
+  {/if}
   <div class="read-progress-track" aria-hidden="true">
     <div class="read-progress-fill" style="transform: scaleX({readProgress})"></div>
   </div>
@@ -1175,6 +1317,25 @@
     height: 100%;
     overflow-y: auto;
     background: var(--reading-bg);
+    touch-action: pan-y;
+  }
+  .preview-scroll.mobile-pad .reading-col {
+    padding-bottom: calc(var(--mobile-tabbar-h) + var(--safe-bottom) + 28px);
+  }
+  .pinch-font-hud {
+    position: fixed;
+    left: 50%;
+    top: 44%;
+    transform: translate(-50%, -50%);
+    z-index: 320;
+    padding: 8px 18px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.82);
+    color: #fff;
+    font-size: 18px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
   }
   .tts-para-hover-btn {
     position: absolute;

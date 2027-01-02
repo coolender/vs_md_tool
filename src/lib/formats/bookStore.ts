@@ -36,6 +36,19 @@ function normProgressKey(path: string): string {
   return path.replace(/\\/g, "/").toLowerCase();
 }
 
+/** 跨平台可移植书籍进度键（桌面/Android 路径前缀不同，但文件名相同即可无缝续读） */
+export function portableBookKey(path: string): string {
+  let clean = path.trim();
+  try {
+    clean = decodeURIComponent(clean);
+  } catch {
+    /* ignore malformed escape */
+  }
+  const base = clean.split(/[\\/:]/).pop() ?? clean;
+  const trimmed = base.trim().toLowerCase();
+  return trimmed ? `book:${trimmed}` : "";
+}
+
 async function progressFilePath(): Promise<string | null> {
   if (!isTauri) return null;
   try {
@@ -104,7 +117,34 @@ function scheduleSaveProgress(): void {
 }
 
 export function getSavedBookProgress(path: string): BookProgressEntry | null {
-  return progressCache[normProgressKey(path)] ?? null;
+  const full = progressCache[normProgressKey(path)];
+  if (full) return full;
+  const pk = portableBookKey(path);
+  return pk ? (progressCache[pk] ?? null) : null;
+}
+
+/** 重新从磁盘加载阅读进度缓存（供 WebDAV 同步完成后立即刷新） */
+export async function reloadBookProgressFromDisk(): Promise<void> {
+  progressLoaded = false;
+  progressLoadPromise = null;
+  await ensureProgressLoaded();
+}
+
+/** 收入书架后更新内存中的书籍路径，保留当前章节与滚动位置 */
+export function rebindBookPath(tabId: string, newPath: string): void {
+  const st = get(activeBooks)[tabId];
+  if (!st) return;
+  const prevEntry = getSavedBookProgress(st.path);
+  activeBooks.update((map) => ({
+    ...map,
+    [tabId]: { ...map[tabId], path: newPath },
+  }));
+  if (prevEntry) {
+    progressCache[normProgressKey(newPath)] = prevEntry;
+    const pk = portableBookKey(newPath);
+    if (pk) progressCache[pk] = prevEntry;
+    scheduleSaveProgress();
+  }
 }
 
 export function recordBookScroll(tabId: string, scrollRatio: number): void {
@@ -112,13 +152,16 @@ export function recordBookScroll(tabId: string, scrollRatio: number): void {
   if (!st || !st.path) return;
   const clamped = Math.max(0, Math.min(1, scrollRatio));
   const key = normProgressKey(st.path);
+  const pk = portableBookKey(st.path);
   const prev = progressCache[key];
-  progressCache[key] = {
+  const entry: BookProgressEntry = {
     chapterIndex: st.chapterIndex,
     scrollRatio: clamped,
     title: st.book.title,
     updatedAt: Date.now(),
   };
+  progressCache[key] = entry;
+  if (pk) progressCache[pk] = entry;
   if (!prev || prev.chapterIndex !== st.chapterIndex || Math.abs(prev.scrollRatio - clamped) > 0.01) {
     scheduleSaveProgress();
   }
@@ -204,12 +247,15 @@ export async function switchBookChapter(
       [tabId]: { ...m[tabId], chapterIndex: clamped, loading: false, error: "" },
     }));
 
-    progressCache[normProgressKey(entry.path)] = {
+    const chEntry: BookProgressEntry = {
       chapterIndex: clamped,
       scrollRatio: 0,
       title: entry.book.title,
       updatedAt: Date.now(),
     };
+    progressCache[normProgressKey(entry.path)] = chEntry;
+    const pk = portableBookKey(entry.path);
+    if (pk) progressCache[pk] = chEntry;
     scheduleSaveProgress();
     return true;
   } catch (e) {

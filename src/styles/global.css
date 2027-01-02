@@ -107,7 +107,10 @@ input:focus-visible,
   .xray-bar,
   .mermaid-ai-edit-btn,
   .mermaid-fix-btn,
-  .vsm-sidecar-pin {
+  .vsm-sidecar-pin,
+  .mobile-nav-bar,
+  .mobile-drawer-backdrop,
+  .lib-modal-backdrop {
     display: none !important;
   }
   .preview-col {

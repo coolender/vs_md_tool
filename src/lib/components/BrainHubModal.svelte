@@ -16,7 +16,9 @@
     type CompiledArtifactFormat,
   } from "../brain/contextCompiler.ts";
   import { doc, tabs, openFileInTab } from "../stores/doc.ts";
-  import { isTauri, isMobile, readTextFile, saveAsFile } from "../tauri/fs.ts";
+  import { isTauri, isMobile, isContentUri, readTextFile, saveAsFile } from "../tauri/fs.ts";
+  import { libraryDirStore } from "../mobile/libraryVault.ts";
+  import { isMobileShell } from "../mobile/store.ts";
   import {
     aiConfig,
     aiPanelOpen,
@@ -92,9 +94,13 @@
   }
 
   function docDir(p: string | null): string | null {
-    if (!p) return null;
+    if (!p || isContentUri(p)) return null;
     const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
     return i > 0 ? p.slice(0, i) : null;
+  }
+
+  function effectiveGraphDir(): string | null {
+    return docDir($doc.path) ?? ($libraryDirStore || null);
   }
 
   function centerModal() {
@@ -109,9 +115,9 @@
     loading = true;
     err = "";
     try {
-      const folder = docDir($doc.path);
+      const folder = effectiveGraphDir();
       const useFolder =
-        isTauri && !isMobile && folder && (sourceMode === "folder" || sourceMode === "auto");
+        isTauri && folder && (sourceMode === "folder" || sourceMode === "auto");
       if (useFolder && folder) {
         const { invoke } = await import("@tauri-apps/api/core");
         scan = await invoke<VaultGraphScan>("scan_knowledge_graph", {
@@ -454,8 +460,9 @@
 {#if $brainHubState}
   <div
     class="bh-win"
-    style={maximized
-      ? "left: 10px; top: 10px; width: calc(100vw - 20px); height: calc(100vh - 20px);"
+    class:mobile-full={$isMobileShell}
+    style={maximized || $isMobileShell
+      ? "left: 0; top: var(--safe-top); width: 100vw; height: calc(100vh - var(--safe-top) - var(--safe-bottom)); border-radius: 0;"
       : `left: ${winX}px; top: ${winY}px; width: ${winW}px; height: ${winH}px;`}
     role="dialog"
     aria-label="第二大脑知识图谱与 AI 上下文编译器"
@@ -467,7 +474,7 @@
         <span class="bh-sub">双链星图 · 断链孤岛体检 · 跨文档待办 · 脱敏 SKILL.md 编译</span>
       </div>
       <div class="bh-hacts">
-        {#if isTauri && !isMobile && docDir($doc.path)}
+        {#if isTauri && effectiveGraphDir()}
           <select
             class="bh-src"
             bind:value={sourceMode}

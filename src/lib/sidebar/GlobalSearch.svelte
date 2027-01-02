@@ -1,7 +1,8 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { doc } from "../stores/doc.ts";
-  import { isTauri, isMobile } from "../tauri/fs.ts";
+  import { isTauri, isContentUri } from "../tauri/fs.ts";
+  import { libraryDirStore } from "../mobile/libraryVault.ts";
   import { t, tr } from "../i18n/index.ts";
   import { debounce } from "../utils.ts";
 
@@ -26,7 +27,7 @@
   let lastDocPath: string | null = $doc.path;
 
   function docDir(path: string | null): string {
-    if (!path) return "";
+    if (!path || isContentUri(path)) return "";
     const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
     return i > 0 ? path.slice(0, i) : "";
   }
@@ -36,7 +37,7 @@
     customRoot = "";
   }
 
-  $: activeDir = customRoot || docDir($doc.path);
+  $: activeDir = customRoot || docDir($doc.path) || $libraryDirStore;
 
   export async function focusSearch() {
     await tick();
@@ -46,7 +47,7 @@
 
   async function runSearch() {
     const q = query.trim();
-    if (!q || !activeDir || !isTauri || isMobile) {
+    if (!q || !activeDir || !isTauri) {
       hits = [];
       error = "";
       return;
@@ -103,9 +104,7 @@
 </script>
 
 <div class="gsearch">
-  {#if isMobile}
-    <div class="empty">{$t("filetree.mobileHint")}</div>
-  {:else if !activeDir}
+  {#if !activeDir}
     <div class="empty">{$t("search.noDir")}</div>
   {:else}
     <div class="search-head">

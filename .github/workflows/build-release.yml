@@ -42,6 +42,7 @@ jobs:
         | `*-setup.exe` | Windows | NSIS 安装包 / NSIS installer |
         | `*_aarch64.dmg` | macOS · Apple Silicon (M1/M2/M3) | 拖入 Applications 安装 / Drag to Applications |
         | `*_x64.dmg` | macOS · Intel | 拖入 Applications 安装 / Drag to Applications |
+        | `vsmreader_android_arm64.apk` | Android (ARM64) | 手机端直装包（含本地书架与扫码传书）/ Android sideload APK |
         | `Source code (zip/tar.gz)` | — | 源代码，普通用户无需下载 / Source code, not for end users |
 
         > 💡 Windows 用户推荐绿色版 `vsmreader.exe`，免安装、可随身携带（U 盘便携模式见 README）。
@@ -110,3 +111,139 @@ jobs:
           body: ${{ env.RELEASE_BODY }}
           files: |
             src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+
+  build-android:
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_API_LEVEL: "35"
+      ANDROID_BUILD_TOOLS: "35.0.0"
+      ANDROID_NDK_VERSION: "27.0.12077973"
+      RELEASE_BODY: |
+        ## 下载说明 / Download Guide
+
+        按平台选择对应文件 / Pick the file for your platform:
+
+        | 文件 / File | 平台 / Platform | 说明 / Description |
+        |---|---|---|
+        | `vsmreader.exe` | Windows | 🟢 绿色版，双击即用，免安装 / Portable, no install |
+        | `*-setup.exe` | Windows | NSIS 安装包 / NSIS installer |
+        | `*_aarch64.dmg` | macOS · Apple Silicon (M1/M2/M3) | 拖入 Applications 安装 / Drag to Applications |
+        | `*_x64.dmg` | macOS · Intel | 拖入 Applications 安装 / Drag to Applications |
+        | `vsmreader_android_arm64.apk` | Android (ARM64) | 手机端直装包（含本地书架与扫码传书）/ Android sideload APK |
+        | `Source code (zip/tar.gz)` | — | 源代码，普通用户无需下载 / Source code, not for end users |
+
+        > 💡 Windows 用户推荐绿色版 `vsmreader.exe`，免安装、可随身携带（U 盘便携模式见 README）。
+        > 💡 macOS 用户按芯片选择：M 系列选 `aarch64`，Intel 选 `x64`。
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK & NDK
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-${ANDROID_API_LEVEL}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" \
+            "ndk;${ANDROID_NDK_VERSION}"
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: android-arm64
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Initialize Tauri Android project
+        run: |
+          if [ ! -d "src-tauri/gen/android" ]; then
+            pnpm tauri android init --ci --skip-targets-install
+          fi
+
+      - name: Enable cleartext traffic for LAN Drop & local NAS WebDAV
+        run: |
+          MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ] && ! grep -q "usesCleartextTraffic" "$MANIFEST"; then
+            sed -i 's/<application /<application android:usesCleartextTraffic="true" /' "$MANIFEST"
+          fi
+
+      - name: Build Android ARM64 APK
+        run: pnpm tauri android build --apk --target aarch64 --ci
+
+      - name: Align and sign APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          APK_SRC=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          test -n "$APK_SRC"
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/${ANDROID_BUILD_TOOLS}"
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$APK_SRC" "dist-android-aligned.apk"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > release.jks
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks release.jks \
+              --ks-pass "pass:${ANDROID_KEYSTORE_PASSWORD}" \
+              --ks-key-alias "${ANDROID_KEY_ALIAS}" \
+              --key-pass "pass:${ANDROID_KEY_PASSWORD}" \
+              --out vsmreader_android_arm64.apk \
+              dist-android-aligned.apk
+            rm -f release.jks
+          else
+            keytool -genkeypair -v \
+              -keystore debug-ci.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=VsMReader CI,O=VsMReader,C=CN"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks debug-ci.keystore \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --out vsmreader_android_arm64.apk \
+              dist-android-aligned.apk
+            rm -f debug-ci.keystore
+          fi
+          rm -f dist-android-aligned.apk
+          "$BUILD_TOOLS/apksigner" verify vsmreader_android_arm64.apk
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsmreader-android-arm64
+          path: vsmreader_android_arm64.apk
+          retention-days: 30
+
+      - name: Upload Android APK to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          draft: true
+          body: ${{ env.RELEASE_BODY }}
+          files: vsmreader_android_arm64.apk
