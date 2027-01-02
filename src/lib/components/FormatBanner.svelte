@@ -6,6 +6,8 @@
     convertTabToEditableMarkdown,
     savePdfCompanionNote,
   } from "../formats/loader.ts";
+  import { openEbookConverter } from "../formats/converterStore.ts";
+  import { isTxtPath } from "../formats/detector.ts";
   import { openTtsBar } from "../persona/ttsReader.ts";
   import { isTauri } from "../tauri/fs.ts";
   import {
@@ -125,6 +127,14 @@
         on:click={openTtsBar}
         title="打开全局悬浮听书条并朗读当前章（读完自动连播下一章）"
       >🎧 听书</button>
+      {#if isTxtPath($activeTab.path ?? $activeTab.name)}
+        <button
+          type="button"
+          class="fb-btn"
+          on:click={openEbookConverter}
+          title="将此 TXT 转换为带目录、封面与 UTF-8 编码的 .mobi / .epub 电子书"
+        >📚 转 MOBI/EPUB</button>
+      {/if}
       {#if isTauri}
         {#if alreadyInShelf}
           <span class="fb-hint">📚 已在书架</span>
@@ -167,6 +177,14 @@
         on:click={openTtsBar}
         title="打开全局悬浮听书条朗读当前文档"
       >🎧 听书</button>
+      {#if isTxtPath($activeTab.path ?? $activeTab.name)}
+        <button
+          type="button"
+          class="fb-btn"
+          on:click={openEbookConverter}
+          title="将此 TXT 转换为带目录、封面与 UTF-8 编码的 .mobi / .epub 电子书"
+        >📚 转 MOBI/EPUB</button>
+      {/if}
       {#if isTauri && !alreadyInShelf}
         <button
           type="button"

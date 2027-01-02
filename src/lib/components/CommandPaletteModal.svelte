@@ -26,6 +26,7 @@
   import { openDocDiffWorkbench } from "../code/gitClient.ts";
   import { openBrainHub } from "../brain/store.ts";
   import { openSlideDeck } from "../deck/store.ts";
+  import { openEbookConverter } from "../formats/converterStore.ts";
   import { AI_SKILLS, type AiSkillDef } from "../ai/scenes.ts";
   import {
     aiConfig,
@@ -300,6 +301,14 @@
         title: "打开离线语音听书与课堂专注钟",
         keywords: "tts voice speech timer pomodoro 朗读 听书 专注钟",
         run: () => openPersonaStudio("modes"),
+      },
+      {
+        id: "cmd-ebook-convert",
+        category: "command",
+        icon: "📚",
+        title: "TXT / Markdown 转电子书 (.mobi / .epub)…",
+        keywords: "txt mobi epub kindle ebook convert gbk big5 utf8 电子书 转换 导出",
+        run: () => openEbookConverter(),
       },
       {
         id: "cmd-mode-split",

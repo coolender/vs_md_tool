@@ -435,6 +435,18 @@ pub fn write_binary_file(path: String, data: Vec<u8>) -> Result<String, String> 
     Ok(path)
 }
 
+/// 通过 Base64 原子写入二进制文件（导出 MOBI / EPUB / DOCX 等大文件时避免 Vec<u8> JSON 整数数组开销）。
+#[tauri::command]
+pub fn write_binary_file_base64(path: String, data_base64: String) -> Result<String, String> {
+    const MAX_BASE64_LEN: usize = 350 * 1024 * 1024;
+    if data_base64.len() > MAX_BASE64_LEN {
+        return Err("导出数据超过大小上限（约 256 MB）".to_string());
+    }
+    let bytes = decode_base64(&data_base64)?;
+    write_file_atomic(Path::new(&path), &bytes)?;
+    Ok(path)
+}
+
 /// 删除文件（用于清理草稿）。文件不存在也返回 true（幂等）。
 #[tauri::command]
 pub fn delete_file(path: String) -> bool {

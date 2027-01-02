@@ -83,6 +83,7 @@
   } from "./lib/persona/store.ts";
   import { ttsBarVisible, startTtsForContainer } from "./lib/persona/ttsReader.ts";
   import { activeBooks } from "./lib/formats/bookStore.ts";
+  import { ebookConverterOpen } from "./lib/formats/converterStore.ts";
   import {
     isMobileShell,
     libraryModalState,
@@ -1538,6 +1539,12 @@
   {#if $libraryModalState}
     {#await import("./lib/components/LibrarySyncModal.svelte") then { default: LibrarySyncModal }}
       <LibrarySyncModal />
+    {/await}
+  {/if}
+
+  {#if $ebookConverterOpen}
+    {#await import("./lib/components/EbookConverterModal.svelte") then { default: EbookConverterModal }}
+      <EbookConverterModal />
     {/await}
   {/if}
 </div>

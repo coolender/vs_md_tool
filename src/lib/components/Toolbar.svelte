@@ -32,6 +32,7 @@
   import { openBrainHub } from "../brain/store.ts";
   import { openSlideDeck } from "../deck/store.ts";
   import { openCommandPalette } from "../command/store.ts";
+  import { openEbookConverter } from "../formats/converterStore.ts";
   import { isMobileShell, mobileTocOpen, openLibraryModal } from "../mobile/store.ts";
   import {
     libraryDirStore,
@@ -228,18 +229,93 @@
     return [label.slice(0, idx), label.slice(idx + 1).trim()];
   }
 
-  // —— .md 文件关联（绿色版主动注册，不自动写注册表）——
+  // —— Windows 分级无损文件关联（默认仅推荐 .md，按需开启其它格式）——
+  interface AssocConfig {
+    md: boolean;
+    ebook: boolean;
+    data: boolean;
+    commonOpenWith: boolean;
+    txtPrimary: boolean;
+  }
   let mdAssocState: "unknown" | "registered" | "not" = "unknown";
   let assocBusy = false;
+  let assocCfg: AssocConfig = {
+    md: false,
+    ebook: false,
+    data: false,
+    commonOpenWith: false,
+    txtPrimary: false,
+  };
+  let assocStatusMsg = "";
+  let lastSettingsOpenForAssoc = false;
 
-  async function checkMdAssociation() {
-    if (!isTauri) return;
+  async function refreshAssocStatus() {
+    if (!isTauri || !isWindows) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const ok = await invoke<boolean>("is_md_association_registered");
-      mdAssocState = ok ? "registered" : "not";
+      const status = await invoke<AssocConfig>("get_file_associations_status");
+      assocCfg = status;
+      mdAssocState = status.md ? "registered" : "not";
     } catch {
       mdAssocState = "not";
+    }
+  }
+
+  async function checkMdAssociation() {
+    await refreshAssocStatus();
+  }
+
+  $: if (showSettings && !lastSettingsOpenForAssoc) {
+    lastSettingsOpenForAssoc = true;
+    assocStatusMsg = "";
+    if (isTauri && isWindows) void refreshAssocStatus();
+  } else if (!showSettings && lastSettingsOpenForAssoc) {
+    lastSettingsOpenForAssoc = false;
+  }
+
+  async function applyAssocConfig() {
+    if (assocBusy || !isTauri || !isWindows) return;
+    assocBusy = true;
+    assocStatusMsg = "";
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const res = await invoke<AssocConfig>("apply_file_associations", { config: assocCfg });
+      assocCfg = res;
+      mdAssocState = res.md ? "registered" : "not";
+      assocStatusMsg = "✓ 已应用（若双击仍由旧应用打开，请点「系统默认应用」确认一次）";
+    } catch (e) {
+      assocStatusMsg = `⚠ 应用失败：${String(e)}`;
+    } finally {
+      assocBusy = false;
+    }
+  }
+
+  async function clearAllAssoc() {
+    if (assocBusy || !isTauri || !isWindows) return;
+    if (!confirm("确定清除所有 VsMReader 格式关联并还原备份的默认程序吗？（不会删除系统 .txt 右键新建菜单）")) {
+      return;
+    }
+    assocBusy = true;
+    assocStatusMsg = "";
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const ok = await invoke<boolean>("clear_all_file_associations");
+      await refreshAssocStatus();
+      assocStatusMsg = ok ? "✓ 已无损清除全部关联，恢复绿色无痕" : "⚠ 清除未完全成功";
+    } catch (e) {
+      assocStatusMsg = `⚠ 清除失败：${String(e)}`;
+    } finally {
+      assocBusy = false;
+    }
+  }
+
+  async function openWinDefaultApps() {
+    if (!isTauri || !isWindows) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke<boolean>("open_windows_default_apps_settings");
+    } catch {
+      /* ignore */
     }
   }
 
@@ -251,11 +327,11 @@
       if (mdAssocState === "registered") {
         if (!confirm(tr("assoc.confirmUnregister"))) return;
         await invoke<boolean>("unregister_md_association");
-        mdAssocState = "not";
+        await refreshAssocStatus();
       } else {
         const ok = await invoke<boolean>("register_md_association");
         if (ok) {
-          mdAssocState = "registered";
+          await refreshAssocStatus();
           // Windows UserChoice 保护：程序不能直接抢占"默认应用"，
           // 已注册 ProgID + 打开方式列表。引导用户完成最后一步。
           alert(
@@ -378,6 +454,16 @@
           </button>
           <button class="open-menu-item" role="menuitem" on:click={handleExportDocx}>
             <span class="open-menu-name">{$t("toolbar.exportDocx")}</span>
+          </button>
+          <button
+            class="open-menu-item"
+            role="menuitem"
+            on:click={() => {
+              showExportMenu = false;
+              openEbookConverter();
+            }}
+          >
+            <span class="open-menu-name">{$t("toolbar.exportEbook")}</span>
           </button>
           <button class="open-menu-item" role="menuitem" on:click={handleCopyWechat}>
             <span class="open-menu-name">{$t("toolbar.copyWechat")}</span>
@@ -658,6 +744,49 @@
           on:change={(e) => updateThemePrefs({ customCss: e.currentTarget.value })}
         ></textarea>
       </label>
+
+      {#if isTauri && isWindows}
+        <div class="settings-sep">{$t("settings.assoc.title")}</div>
+        <div class="assoc-panel">
+          <div class="assoc-note">
+            默认仅推荐关联 Markdown，不强抢 Word / Excel / 浏览器默认程序。取消关联时无损还原原程序，保留系统右键「新建文本文档」。
+          </div>
+          <label class="assoc-item">
+            <input type="checkbox" bind:checked={assocCfg.md} />
+            <span><strong>🟢 Markdown 笔记</strong>（.md · .markdown · .mdx）<em class="assoc-tag">推荐</em></span>
+          </label>
+          <label class="assoc-item">
+            <input type="checkbox" bind:checked={assocCfg.ebook} />
+            <span><strong>📚 电子书格式</strong>（.epub · .mobi · .azw3 · .fb2）</span>
+          </label>
+          <label class="assoc-item">
+            <input type="checkbox" bind:checked={assocCfg.data} />
+            <span><strong>📊 数据与笔记</strong>（.ipynb · .jsonl · .tsv）</span>
+          </label>
+          <label class="assoc-item">
+            <input type="checkbox" bind:checked={assocCfg.commonOpenWith} />
+            <span><strong>📄 通用文档</strong>（.txt · .csv · .pdf · .docx · .html）<em class="assoc-tag safe">仅右键打开方式</em></span>
+          </label>
+          <label class="assoc-item assoc-sub">
+            <input type="checkbox" bind:checked={assocCfg.txtPrimary} />
+            <span>同时将 <code>.txt</code> 设为 VsMReader 主关联（重度看 TXT 小说可选）</span>
+          </label>
+          <div class="assoc-actions">
+            <button type="button" class="assoc-btn primary" disabled={assocBusy} on:click={() => void applyAssocConfig()}>
+              {assocBusy ? "应用中…" : "应用格式关联"}
+            </button>
+            <button type="button" class="assoc-btn" disabled={assocBusy} on:click={() => void openWinDefaultApps()}>
+              ⚙ 系统默认应用
+            </button>
+            <button type="button" class="assoc-btn danger" disabled={assocBusy} on:click={() => void clearAllAssoc()}>
+              恢复绿色无痕
+            </button>
+          </div>
+          {#if assocStatusMsg}
+            <div class="assoc-status">{assocStatusMsg}</div>
+          {/if}
+        </div>
+      {/if}
 
       <AiSettingsSection />
 
@@ -1054,5 +1183,82 @@
     margin-top: 0.3rem;
     font-size: 11px;
     color: var(--fg-muted);
+  }
+  .assoc-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--border-soft);
+    background: var(--bg-soft);
+    font-size: 12px;
+  }
+  .assoc-note {
+    font-size: 11.2px;
+    color: var(--fg-muted);
+    line-height: 1.45;
+  }
+  .assoc-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--fg-soft);
+    cursor: pointer;
+  }
+  .assoc-item.assoc-sub {
+    padding-left: 20px;
+    font-size: 11.5px;
+  }
+  .assoc-tag {
+    margin-left: 5px;
+    padding: 0 5px;
+    border-radius: 4px;
+    font-style: normal;
+    font-size: 10.5px;
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
+  }
+  .assoc-tag.safe {
+    background: color-mix(in srgb, #16a34a 14%, transparent);
+    color: #15803d;
+  }
+  :global([data-theme="dark"]) .assoc-tag.safe {
+    color: #4ade80;
+  }
+  .assoc-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 4px;
+  }
+  .assoc-btn {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .assoc-btn.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    font-weight: 500;
+  }
+  .assoc-btn.danger:hover:not(:disabled) {
+    border-color: #d33;
+    color: #d33;
+  }
+  .assoc-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .assoc-status {
+    font-size: 11.2px;
+    color: var(--accent);
+    line-height: 1.4;
   }
 </style>
