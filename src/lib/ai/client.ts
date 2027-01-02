@@ -1,5 +1,10 @@
 import { isTauri } from "../tauri/fs.ts";
-import type { AiProfile, AiResponseMeta, CcSwitchDetectResult } from "./types.ts";
+import type {
+  AiProfile,
+  AiResponseMeta,
+  CcSwitchDetectResult,
+  DetectedLocalProvider,
+} from "./types.ts";
 
 export type AiContentPart =
   | { type: "text"; text: string }
@@ -153,6 +158,73 @@ export async function detectCcSwitchConfigs(): Promise<CcSwitchDetectResult> {
   }
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<CcSwitchDetectResult>("detect_cc_switch_configs");
+}
+
+function normalizeBrowserModelsEndpoint(baseUrl: string): string {
+  const trimmed = baseUrl.trim().replace(/\/+$/, "");
+  if (!trimmed) return "https://api.openai.com/v1/models";
+  if (trimmed.endsWith("/models")) return trimmed;
+  const cleaned = trimmed
+    .replace(/\/chat\/completions$/, "")
+    .replace(/\/responses$/, "")
+    .replace(/\/messages$/, "")
+    .replace(/\/+$/, "");
+  if (
+    cleaned.endsWith("/v1") ||
+    cleaned.endsWith("/v4") ||
+    cleaned.endsWith("/openai") ||
+    cleaned.endsWith("/compatible-mode/v1")
+  ) {
+    return `${cleaned}/models`;
+  }
+  return `${cleaned}/v1/models`;
+}
+
+export async function fetchAvailableModels(
+  profile: AiProfile,
+  proxyUrl?: string,
+): Promise<string[]> {
+  if (!isTauri) {
+    const endpoint = normalizeBrowserModelsEndpoint(profile.baseUrl);
+    const headers: Record<string, string> = {};
+    if (profile.apiKey.trim()) {
+      if (profile.protocol === "anthropic") {
+        headers["x-api-key"] = profile.apiKey.trim();
+        headers["anthropic-version"] = "2023-06-01";
+      } else {
+        headers.Authorization = `Bearer ${profile.apiKey.trim()}`;
+      }
+    }
+    const res = await fetch(endpoint, { headers });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const list: string[] = Array.isArray(data?.data)
+      ? data.data.map((x: { id?: string }) => String(x?.id ?? "").replace(/^models\//, ""))
+      : Array.isArray(data?.models)
+        ? data.models.map((x: { name?: string; id?: string }) =>
+            String(x?.name ?? x?.id ?? "").replace(/^models\//, ""),
+          )
+        : [];
+    return [...new Set(list.filter(Boolean))].sort().slice(0, 150);
+  }
+
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string[]>("ai_list_models", {
+    req: {
+      base_url: profile.baseUrl,
+      api_key: profile.apiKey,
+      proxy_url: proxyUrl ?? null,
+      protocol: profile.protocol ?? "openai",
+      auth_mode: profile.authMode ?? "auto",
+      live_source: profile.liveSource ?? "",
+    },
+  });
+}
+
+export async function detectLocalAiProviders(): Promise<DetectedLocalProvider[]> {
+  if (!isTauri) return [];
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<DetectedLocalProvider[]>("ai_detect_local_providers");
 }
 
 export function streamAiChat(opts: StreamCallOptions): {

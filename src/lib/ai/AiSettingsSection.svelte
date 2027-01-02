@@ -8,15 +8,28 @@
     unmutePopoverAll,
   } from "./store.ts";
   import { onMount } from "svelte";
-  import { PROVIDER_PRESETS } from "./presets.ts";
-  import { completeAiChat, detectCcSwitchConfigs } from "./client.ts";
+  import {
+    PROVIDER_PRESETS,
+    detectProviderFromApiKey,
+    getOrderedPresets,
+    getPresetDisplayName,
+    getQuickStartPresets,
+    type ProviderPreset,
+  } from "./presets.ts";
+  import {
+    completeAiChat,
+    detectCcSwitchConfigs,
+    detectLocalAiProviders,
+    fetchAvailableModels,
+  } from "./client.ts";
   import {
     clearAllAiHistory,
     getStorageStats,
     pruneAiCache,
     type StorageStats,
   } from "./history.ts";
-  import { isTauri } from "../tauri/fs.ts";
+  import { isMobile, isTauri } from "../tauri/fs.ts";
+  import { settings } from "../stores/settings.ts";
   import { t, tr } from "../i18n/index.ts";
   import type {
     AiProfile,
@@ -25,6 +38,7 @@
     CcSwitchDetectResult,
     CustomPrompt,
     DetectedCcTarget,
+    DetectedLocalProvider,
     SelectionPopoverMode,
   } from "./types.ts";
 
@@ -33,6 +47,16 @@
   let testOk = false;
   let newPromptName = "";
   let newPromptText = "";
+
+  let detectHint = "";
+  let fetchedModels: string[] = [];
+  let loadingModels = false;
+  let modelMsg = "";
+  let modelErr = "";
+
+  let localDetecting = false;
+  let localProviders: DetectedLocalProvider[] = [];
+  let localMsg = "";
 
   let ccDetecting = false;
   let ccResult: CcSwitchDetectResult | null = null;
@@ -57,9 +81,23 @@
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   }
 
+  $: locale = $settings.locale;
   $: activeProfile = getActiveProfile($aiConfig);
   $: isLiveFollow =
     activeProfile.liveSource === "claude" || activeProfile.liveSource === "codex";
+  $: quickPresets = getQuickStartPresets(locale, isMobile);
+  $: orderedPresets = getOrderedPresets(locale, isMobile);
+  $: activePresetMeta =
+    PROVIDER_PRESETS.find((p) => p.id === activeProfile.presetId) ?? null;
+  $: isLocalPreset =
+    activeProfile.presetId === "ollama" || activeProfile.presetId === "lmstudio";
+  $: modelSuggestions = [
+    ...new Set([
+      ...fetchedModels,
+      ...(activePresetMeta?.suggestedModels ?? []),
+      ...(activeProfile.model.trim() ? [activeProfile.model.trim()] : []),
+    ]),
+  ];
 
   function updateProfile(patch: Partial<AiProfile>) {
     const next = $aiConfig.profiles.map((p) =>
@@ -73,7 +111,7 @@
     if (!preset) return;
     updateProfile({
       presetId: preset.id,
-      name: preset.name,
+      name: getPresetDisplayName(preset, locale),
       baseUrl: preset.baseUrl,
       model: preset.defaultModel,
       protocol: preset.protocol ?? "openai",
@@ -81,6 +119,127 @@
       authMode: "auto",
     });
     testMsg = "";
+    detectHint = "";
+    fetchedModels = [];
+    modelMsg = "";
+    modelErr = "";
+  }
+
+  async function openExternalUrl(url: string) {
+    if (!url) return;
+    if (isTauri) {
+      try {
+        const { openUrl } = await import("@tauri-apps/plugin-opener");
+        await openUrl(url);
+        return;
+      } catch {
+        /* fallback */
+      }
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+
+  function handleApiKeyInput(rawKey: string) {
+    const detected = detectProviderFromApiKey(rawKey);
+    if (detected && detected.id !== activeProfile.presetId) {
+      updateProfile({
+        apiKey: rawKey,
+        presetId: detected.id,
+        name: getPresetDisplayName(detected, locale),
+        baseUrl: detected.baseUrl,
+        model: detected.defaultModel,
+        protocol: detected.protocol ?? "openai",
+        liveSource: "",
+        authMode: "auto",
+      });
+      detectHint = tr("ai.keyDetected", getPresetDisplayName(detected, locale));
+      testMsg = "";
+      fetchedModels = [];
+      void refreshModels(true);
+      return;
+    }
+    updateProfile({ apiKey: rawKey });
+    if (detected) {
+      detectHint = tr("ai.keyDetected", getPresetDisplayName(detected, locale));
+    } else if (!rawKey.trim()) {
+      detectHint = "";
+    }
+  }
+
+  async function refreshModels(silent = false) {
+    const cur = getActiveProfile($aiConfig);
+    if (!cur.baseUrl.trim() || cur.liveSource) return;
+    const isLocal = cur.presetId === "ollama" || cur.presetId === "lmstudio";
+    if (!isLocal && !cur.apiKey.trim()) return;
+    loadingModels = true;
+    modelErr = "";
+    if (!silent) modelMsg = "";
+    try {
+      const list = await fetchAvailableModels(cur, $aiConfig.proxyUrl);
+      fetchedModels = list;
+      if (list.length > 0) {
+        modelMsg = tr("ai.modelsLoaded", list.length);
+        if (!cur.model.trim() || !list.includes(cur.model.trim())) {
+          const preferred =
+            activePresetMeta?.defaultModel && list.includes(activePresetMeta.defaultModel)
+              ? activePresetMeta.defaultModel
+              : list[0];
+          if (preferred && !cur.model.trim()) {
+            updateProfile({ model: preferred });
+          }
+        }
+      } else if (!silent) {
+        modelMsg = tr("ai.modelsLoaded", 0);
+      }
+    } catch (e) {
+      if (!silent) {
+        modelErr = String(e instanceof Error ? e.message : e).slice(0, 120);
+      }
+    } finally {
+      loadingModels = false;
+    }
+  }
+
+  async function scanLocalProviders() {
+    if (isMobile) return;
+    localDetecting = true;
+    localMsg = "";
+    try {
+      const found = await detectLocalAiProviders();
+      localProviders = found;
+      if (found.length === 0) {
+        localMsg = tr("ai.localNone");
+      } else {
+        localMsg = tr("ai.localFound", found.length);
+      }
+    } catch (e) {
+      localMsg = String(e instanceof Error ? e.message : e).slice(0, 100);
+    } finally {
+      localDetecting = false;
+    }
+  }
+
+  function connectLocalProvider(lp: DetectedLocalProvider) {
+    const pickedModel = lp.models[0] ?? (lp.id === "ollama" ? "qwen2.5:7b" : "local-model");
+    updateProfile({
+      presetId: lp.id,
+      name: `${lp.name} (Local)`,
+      baseUrl: lp.baseUrl,
+      apiKey: "",
+      model: pickedModel,
+      protocol: "openai",
+      liveSource: "",
+      authMode: "auto",
+    });
+    fetchedModels = lp.models;
+    detectHint = "";
+    testMsg = "";
+    modelErr = "";
+    localMsg = tr("ai.localConnected", lp.name, pickedModel);
+  }
+
+  function getPresetBadgeName(pr: ProviderPreset): string {
+    return getPresetDisplayName(pr, locale);
   }
 
   function addProfile() {
@@ -206,7 +365,7 @@
       });
       const ms = Math.round(performance.now() - t0);
       testOk = true;
-      testMsg = `✓ 连接成功 (${ms}ms): ${reply.trim().slice(0, 32)}`;
+      testMsg = tr("ai.testOk", ms, reply.trim().slice(0, 32));
     } catch (e) {
       testOk = false;
       testMsg = `✕ ${String(e instanceof Error ? e.message : e)}`;
@@ -253,7 +412,7 @@
   }
 
   async function handleClearAllAiHistory() {
-    if (!window.confirm("确定清空所有文档缓存的 AI 对话、自测与 X 光记录吗？")) return;
+    if (!window.confirm(tr("ai.cacheClearConfirm"))) return;
     const n = await clearAllAiHistory();
     clearHistMsg = n > 0 ? `✓ 已清理 ${n} 份缓存` : "✓ 已清理内存缓存";
     await refreshStorageStats();
@@ -295,215 +454,295 @@
 
 {#if $aiConfig.enabled}
   <div class="ai-box">
-    <div class="cc-panel">
-      <div class="cc-head">
-        <button
-          type="button"
-          class="ai-test-btn"
-          on:click={detectCcSwitch}
-          disabled={ccDetecting}
-        >
-          {ccDetecting ? "检测中..." : `🔄 ${$t("ai.syncCcSwitch")}`}
+    <!-- 极简接入卡片（默认首屏）：选服务商 → 粘贴 API Key（自动识别前缀）→ 选模型 → 测试 -->
+    <div class="quick-panel">
+      <div class="quick-title">{$t("ai.quickTitle")}</div>
+
+      <div class="quick-chips">
+        {#each quickPresets as qp}
+          <button
+            type="button"
+            class="quick-chip"
+            class:active={activeProfile.presetId === qp.id}
+            on:click={() => applyPreset(qp.id)}
+          >
+            <span>{getPresetBadgeName(qp)}</span>
+            {#if qp.freeTier}
+              <em class="free-pill">{$t("ai.freeBadge")}</em>
+            {/if}
+          </button>
+        {/each}
+      </div>
+
+      {#if isLiveFollow}
+        <div class="cc-live-hint">{$t("ai.ccLiveHint")}</div>
+      {:else}
+        <label class="ai-row">
+          <span class="ai-label">{$t("ai.keyLabel")}</span>
+          <input
+            class="ai-input"
+            type="password"
+            value={activeProfile.apiKey}
+            placeholder={isLocalPreset ? $t("ai.keyPlaceholderLocal") : $t("ai.keyPlaceholder")}
+            on:input={(e) => handleApiKeyInput(e.currentTarget.value)}
+          />
+          {#if activePresetMeta?.keyUrl}
+            <button
+              type="button"
+              class="ai-link-btn"
+              on:click={() => void openExternalUrl(activePresetMeta!.keyUrl!)}
+              title={activePresetMeta.keyUrl}
+            >{$t("ai.getKey")}</button>
+          {/if}
+        </label>
+
+        {#if detectHint}
+          <div class="detect-ok">✓ {detectHint}</div>
+        {/if}
+
+        <div class="ai-row">
+          <span class="ai-label">{$t("ai.modelLabel")}</span>
+          <input
+            class="ai-input"
+            type="text"
+            list="vsm-ai-model-suggestions"
+            value={activeProfile.model}
+            placeholder={$t("ai.modelPlaceholder")}
+            on:change={(e) => updateProfile({ model: e.currentTarget.value })}
+          />
+          <datalist id="vsm-ai-model-suggestions">
+            {#each modelSuggestions as m}
+              <option value={m}></option>
+            {/each}
+          </datalist>
+          <button
+            type="button"
+            class="ai-test-btn"
+            disabled={loadingModels || (!isLocalPreset && !activeProfile.apiKey.trim())}
+            on:click={() => void refreshModels(false)}
+          >{loadingModels ? $t("ai.fetchingModels") : $t("ai.fetchModels")}</button>
+        </div>
+
+        {#if modelMsg}
+          <div class="cc-msg ok">{modelMsg}</div>
+        {:else if modelErr}
+          <div class="cc-msg err">{modelErr}</div>
+        {/if}
+      {/if}
+
+      <div class="privacy-note">{$t("ai.privacyNote")}</div>
+
+      {#if !isMobile && isTauri}
+        <div class="local-scan-row">
+          <button
+            type="button"
+            class="ai-test-btn"
+            disabled={localDetecting}
+            on:click={() => void scanLocalProviders()}
+          >🖥 {localDetecting ? $t("ai.detectingLocal") : $t("ai.detectLocal")}</button>
+          {#if localMsg}
+            <span class="cc-msg ok">{localMsg}</span>
+          {/if}
+        </div>
+        {#if localProviders.length > 0}
+          <div class="cc-targets">
+            {#each localProviders as lp}
+              <div class="cc-card">
+                <div class="cc-card-top">
+                  <strong>{lp.name}</strong>
+                  <span class="cc-badge">{lp.models.length} models</span>
+                  <span class="cc-model">{lp.models[0] ?? lp.baseUrl}</span>
+                </div>
+                <div class="cc-card-actions">
+                  <button
+                    type="button"
+                    class="cc-btn primary"
+                    on:click={() => connectLocalProvider(lp)}
+                  >{$t("ai.localConnect")}</button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {/if}
+
+      <div class="ai-test-row">
+        <button type="button" class="ai-test-btn primary-test" on:click={runTestConnection} disabled={testing}>
+          {testing ? $t("ai.testing") : `🔌 ${$t("ai.testConn")}`}
         </button>
-        {#if ccFeedback}
-          <span class="cc-msg ok">{ccFeedback}</span>
-        {:else if ccError}
-          <span class="cc-msg err">{ccError}</span>
+        {#if testMsg}
+          <span class="ai-test-msg" class:ok={testOk} class:err={!testOk}>{testMsg}</span>
         {/if}
       </div>
+    </div>
 
-      {#if ccResult && ccResult.targets.length > 0}
-        <div class="cc-targets">
-          {#each ccResult.targets as target}
-            <div class="cc-card">
-              <div class="cc-card-top">
-                <strong>{target.label}</strong>
-                <span class="cc-badge">{target.mode === "proxy" ? "本地代理" : "直连线路"}</span>
-                <span class="cc-badge">{target.protocol}</span>
-                <span class="cc-model">{target.model}</span>
-              </div>
-              <div class="cc-card-sub">
-                <span class="cc-url" title={target.baseUrl}>{target.baseUrl}</span>
-                <span>密钥: {target.hasApiKey ? `已就绪 (${target.maskedKey})` : "无"}</span>
-              </div>
-              <div class="cc-card-actions">
-                <button
-                  type="button"
-                  class="cc-btn primary"
-                  on:click={() => useCcLiveTarget(target)}
-                >⚡ 实时跟随</button>
-                <button
-                  type="button"
-                  class="cc-btn"
-                  on:click={() => importCcStaticCopy(target)}
-                >📥 导入副本</button>
-              </div>
+    <!-- 高级设置折叠区：自定义 Base URL / 协议 / 代理 / 多配置 / 桌面端 CC Switch -->
+    <details class="ai-adv" open={isLiveFollow}>
+      <summary class="ai-sub adv-sum">⚙️ {$t("ai.advancedTitle")}</summary>
+
+      <div class="adv-body">
+        {#if !isMobile && isTauri}
+          <div class="cc-panel">
+            <div class="cc-head">
+              <button
+                type="button"
+                class="ai-test-btn"
+                on:click={detectCcSwitch}
+                disabled={ccDetecting}
+              >
+                {ccDetecting ? "..." : `🔄 ${$t("ai.syncCcSwitch")}`}
+              </button>
+              {#if ccFeedback}
+                <span class="cc-msg ok">{ccFeedback}</span>
+              {:else if ccError}
+                <span class="cc-msg err">{ccError}</span>
+              {/if}
             </div>
-          {/each}
+
+            {#if ccResult && ccResult.targets.length > 0}
+              <div class="cc-targets">
+                {#each ccResult.targets as target}
+                  <div class="cc-card">
+                    <div class="cc-card-top">
+                      <strong>{target.label}</strong>
+                      <span class="cc-badge">{target.mode === "proxy" ? $t("ai.ccProxyBadge") : $t("ai.ccDirectBadge")}</span>
+                      <span class="cc-badge">{target.protocol}</span>
+                      <span class="cc-model">{target.model}</span>
+                    </div>
+                    <div class="cc-card-sub">
+                      <span class="cc-url" title={target.baseUrl}>{target.baseUrl}</span>
+                      <span>Key: {target.hasApiKey ? `${$t("ai.ccKeyReady")} (${target.maskedKey})` : $t("ai.ccKeyNone")}</span>
+                    </div>
+                    <div class="cc-card-actions">
+                      <button
+                        type="button"
+                        class="cc-btn primary"
+                        on:click={() => useCcLiveTarget(target)}
+                      >{$t("ai.ccFollowBtn")}</button>
+                      <button
+                        type="button"
+                        class="cc-btn"
+                        on:click={() => importCcStaticCopy(target)}
+                      >{$t("ai.ccImportBtn")}</button>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        <div class="ai-row">
+          <span class="ai-label">{$t("ai.profileLabel")}</span>
+          <select
+            class="ai-input"
+            value={$aiConfig.activeProfileId}
+            on:change={(e) => updateAiConfig({ activeProfileId: e.currentTarget.value })}
+          >
+            {#each $aiConfig.profiles as p}
+              <option value={p.id}>
+                {p.name} ({p.model || (p.liveSource ? "auto" : "-")})
+              </option>
+            {/each}
+          </select>
+          <button type="button" class="ai-mini" on:click={addProfile} title={$t("ai.profileNew")}>+</button>
+          <button
+            type="button"
+            class="ai-mini"
+            disabled={$aiConfig.profiles.length <= 1}
+            on:click={deleteActiveProfile}
+            title={$t("ai.profileDelete")}
+          >−</button>
         </div>
-      {/if}
-    </div>
 
-    <div class="ai-row">
-      <span class="ai-label">模型配置</span>
-      <select
-        class="ai-input"
-        value={$aiConfig.activeProfileId}
-        on:change={(e) => updateAiConfig({ activeProfileId: e.currentTarget.value })}
-      >
-        {#each $aiConfig.profiles as p}
-          <option value={p.id}>
-            {p.name} ({p.model || (p.liveSource ? "自动跟随" : "未设模型")})
-          </option>
-        {/each}
-      </select>
-      <button type="button" class="ai-mini" on:click={addProfile} title="新建配置">+</button>
-      <button
-        type="button"
-        class="ai-mini"
-        disabled={$aiConfig.profiles.length <= 1}
-        on:click={deleteActiveProfile}
-        title="删除当前配置"
-      >−</button>
-    </div>
+        <div class="ai-row">
+          <span class="ai-label">{$t("ai.presetLabel")}</span>
+          <select
+            class="ai-input"
+            value={activeProfile.presetId}
+            on:change={(e) => applyPreset(e.currentTarget.value)}
+          >
+            {#each orderedPresets as pr}
+              <option value={pr.id}>{getPresetBadgeName(pr)}</option>
+            {/each}
+          </select>
+        </div>
 
-    <div class="ai-row">
-      <span class="ai-label">服务预设</span>
-      <select
-        class="ai-input"
-        value={activeProfile.presetId}
-        on:change={(e) => applyPreset(e.currentTarget.value)}
-      >
-        {#each PROVIDER_PRESETS as pr}
-          <option value={pr.id}>{pr.name}</option>
-        {/each}
-      </select>
-    </div>
+        <label class="ai-row">
+          <span class="ai-label">{$t("ai.profileName")}</span>
+          <input
+            class="ai-input"
+            type="text"
+            value={activeProfile.name}
+            on:change={(e) => updateProfile({ name: e.currentTarget.value })}
+          />
+        </label>
 
-    <label class="ai-row">
-      <span class="ai-label">配置名</span>
-      <input
-        class="ai-input"
-        type="text"
-        value={activeProfile.name}
-        on:change={(e) => updateProfile({ name: e.currentTarget.value })}
-      />
-    </label>
+        {#if isLiveFollow}
+          <label class="ai-row">
+            <span class="ai-label">{$t("ai.ccLiveModelOverride")}</span>
+            <input
+              class="ai-input"
+              type="text"
+              value={activeProfile.model}
+              placeholder={$t("ai.ccLiveModelPlaceholder")}
+              on:change={(e) => updateProfile({ model: e.currentTarget.value })}
+            />
+          </label>
+        {:else}
+          <div class="ai-row">
+            <span class="ai-label">{$t("ai.protocolLabel")}</span>
+            <select
+              class="ai-input"
+              value={activeProfile.protocol ?? "openai"}
+              on:change={(e) =>
+                updateProfile({ protocol: e.currentTarget.value as AiProtocol })}
+            >
+              <option value="openai">{$t("ai.protocolOpenai")}</option>
+              <option value="anthropic">{$t("ai.protocolAnthropic")}</option>
+              <option value="openai-responses">{$t("ai.protocolResponses")}</option>
+            </select>
+          </div>
 
-    {#if isLiveFollow}
-      <div class="cc-live-hint">
-        当前处于 <strong>CC Switch 实时跟随（{activeProfile.liveSource === "claude" ? "Claude Code" : "Codex"}）</strong>：
-        每次请求都会实时读取
-        <code>{activeProfile.liveSource === "claude" ? "~/.claude/settings.json" : "~/.codex/config.toml"}</code>
-        中的接口地址、协议格式、密钥与当前模型，在 CC Switch 托盘切换供应商或开关本地代理后会立即生效（本地 `127.0.0.1` 自动绕过系统代理）。
+          <label class="ai-row">
+            <span class="ai-label">{$t("ai.baseUrlLabel")}</span>
+            <input
+              class="ai-input"
+              type="text"
+              value={activeProfile.baseUrl}
+              placeholder="https://api.openai.com/v1"
+              on:change={(e) => updateProfile({ baseUrl: e.currentTarget.value })}
+            />
+          </label>
+
+          <label class="ai-row">
+            <span class="ai-label">{$t("ai.proxyLabel")}</span>
+            <input
+              class="ai-input"
+              type="text"
+              value={$aiConfig.proxyUrl}
+              placeholder={$t("ai.proxyPlaceholder")}
+              on:change={(e) => updateAiConfig({ proxyUrl: e.currentTarget.value })}
+            />
+          </label>
+        {/if}
+
+        <label class="ai-row">
+          <span class="ai-label">{$t("ai.visionModelLabel")}</span>
+          <input
+            class="ai-input"
+            type="text"
+            value={activeProfile.visionModel ?? ""}
+            placeholder={$t("ai.visionPlaceholder")}
+            on:change={(e) => updateProfile({ visionModel: e.currentTarget.value })}
+          />
+        </label>
       </div>
-
-      <label class="ai-row">
-        <span class="ai-label">模型覆盖</span>
-        <input
-          class="ai-input"
-          type="text"
-          value={activeProfile.model}
-          placeholder="留空 = 自动跟随 CC Switch 当前模型"
-          on:change={(e) => updateProfile({ model: e.currentTarget.value })}
-        />
-      </label>
-
-      <label class="ai-row">
-        <span class="ai-label">视觉模型</span>
-        <input
-          class="ai-input"
-          type="text"
-          value={activeProfile.visionModel ?? ""}
-          placeholder="可选：用于 Ctrl+Shift+V 截图转公式/表格"
-          on:change={(e) => updateProfile({ visionModel: e.currentTarget.value })}
-        />
-      </label>
-    {:else}
-      <div class="ai-row">
-        <span class="ai-label">接口协议</span>
-        <select
-          class="ai-input"
-          value={activeProfile.protocol ?? "openai"}
-          on:change={(e) =>
-            updateProfile({ protocol: e.currentTarget.value as AiProtocol })}
-        >
-          <option value="openai">OpenAI 兼容 (/v1/chat/completions)</option>
-          <option value="anthropic">Anthropic 原生 (/v1/messages)</option>
-          <option value="openai-responses">OpenAI Responses (/v1/responses · Codex)</option>
-        </select>
-      </div>
-
-      <label class="ai-row">
-        <span class="ai-label">Base URL</span>
-        <input
-          class="ai-input"
-          type="text"
-          value={activeProfile.baseUrl}
-          placeholder="https://api.deepseek.com 或 http://127.0.0.1:15721"
-          on:change={(e) => updateProfile({ baseUrl: e.currentTarget.value })}
-        />
-      </label>
-
-      <label class="ai-row">
-        <span class="ai-label">API Key</span>
-        <input
-          class="ai-input"
-          type="password"
-          value={activeProfile.apiKey}
-          placeholder={activeProfile.presetId === "ollama"
-            ? "本地 Ollama 可留空"
-            : "sk-...（127.0.0.1 本地代理可留空）"}
-          on:change={(e) => updateProfile({ apiKey: e.currentTarget.value })}
-        />
-      </label>
-
-      <label class="ai-row">
-        <span class="ai-label">模型名</span>
-        <input
-          class="ai-input"
-          type="text"
-          value={activeProfile.model}
-          placeholder="deepseek-chat / claude-sonnet-4-5 / gpt-4o"
-          on:change={(e) => updateProfile({ model: e.currentTarget.value })}
-        />
-      </label>
-
-      <label class="ai-row">
-        <span class="ai-label">视觉模型</span>
-        <input
-          class="ai-input"
-          type="text"
-          value={activeProfile.visionModel ?? ""}
-          placeholder="可选：用于 Ctrl+Shift+V 截图转公式/表格"
-          on:change={(e) => updateProfile({ visionModel: e.currentTarget.value })}
-        />
-      </label>
-
-      <label class="ai-row">
-        <span class="ai-label">代理 URL</span>
-        <input
-          class="ai-input"
-          type="text"
-          value={$aiConfig.proxyUrl}
-          placeholder="可选，如 http://127.0.0.1:7890（127.0.0.1/localhost 自动直连）"
-          on:change={(e) => updateAiConfig({ proxyUrl: e.currentTarget.value })}
-        />
-      </label>
-    {/if}
-
-    <div class="ai-test-row">
-      <button type="button" class="ai-test-btn" on:click={runTestConnection} disabled={testing}>
-        {testing ? tr("ai.testing") : `🔌 ${tr("ai.testConn")}`}
-      </button>
-      {#if testMsg}
-        <span class="ai-test-msg" class:ok={testOk} class:err={!testOk}>{testMsg}</span>
-      {/if}
-    </div>
+    </details>
 
     <div class="ai-toggles">
       <div class="ai-row">
-        <span class="ai-label">划词浮窗</span>
+        <span class="ai-label">{$t("ai.popoverLabel")}</span>
         <select
           class="ai-input"
           value={$aiConfig.selectionPopoverMode ?? ($aiConfig.selectionPopover ? "auto" : "off")}
@@ -513,19 +752,19 @@
             updateAiConfig({ selectionPopoverMode: val, selectionPopover: val !== "off" });
           }}
         >
-          <option value="auto">划词自动弹出</option>
-          <option value="alt">按住 Alt 划词弹出（防误触）</option>
-          <option value="off">关闭</option>
+          <option value="auto">{$t("ai.popoverAuto")}</option>
+          <option value="alt">{$t("ai.popoverAlt")}</option>
+          <option value="off">{$t("ai.popoverOff")}</option>
         </select>
       </div>
       {#if $popoverMute.sessionMuted || $popoverMute.mutedDocKeys.length > 0}
         <div class="mute-banner">
           <span>
-            当前处于临时静音（{$popoverMute.sessionMuted
-              ? "本次启动静音"
-              : `${$popoverMute.mutedDocKeys.length} 篇文档暂停`}）
+            {$popoverMute.sessionMuted
+              ? $t("ai.popoverMutedSession")
+              : $t("ai.popoverMutedDocs", $popoverMute.mutedDocKeys.length)}
           </span>
-          <button type="button" class="cc-btn primary" on:click={unmutePopoverAll}>🔊 立即恢复</button>
+          <button type="button" class="cc-btn primary" on:click={unmutePopoverAll}>{$t("ai.popoverUnmute")}</button>
         </div>
       {/if}
       <label class="settings-row">
@@ -534,7 +773,7 @@
           checked={$aiConfig.ghostCompletion}
           on:change={(e) => updateAiConfig({ ghostCompletion: e.currentTarget.checked })}
         />
-        <span>启用编辑光标幽灵续写（Tab 采纳，快捷键 Alt+\）</span>
+        <span>{$t("ai.ghostLabel")}</span>
       </label>
       <label class="settings-row">
         <input
@@ -542,7 +781,7 @@
           checked={$aiConfig.sidecarAnnotations}
           on:change={(e) => updateAiConfig({ sidecarAnnotations: e.currentTarget.checked })}
         />
-        <span>启用无侵入伴生批注（虚拟荧光笔，不修改原文件）</span>
+        <span>{$t("ai.sidecarLabel")}</span>
       </label>
       <label class="settings-row">
         <input
@@ -550,12 +789,12 @@
           checked={$aiConfig.persistHistory ?? true}
           on:change={(e) => updateAiConfig({ persistHistory: e.currentTarget.checked })}
         />
-        <span>自动保存每篇文档的 AI 对话、自测与 X 光记录（独立缓存，不修改原文档）</span>
+        <span>{$t("ai.persistLabel")}</span>
       </label>
       <div class="storage-box">
         {#if storageStats}
           <div class="storage-meta" title={storageStats.data_dir}>
-            本地缓存（{storageStats.portable ? "便携 data/" : "应用数据目录"}）：AI 历史 {storageStats.ai_history_files} 篇 ({formatKb(storageStats.ai_history_bytes)}) · 伴生批注 {storageStats.annotation_files} 篇 · 草稿 {storageStats.draft_files} 份 · 共 {formatKb(storageStats.total_bytes)}
+            {storageStats.portable ? "data/" : "AppData"}: {storageStats.ai_history_files} AI ({formatKb(storageStats.ai_history_bytes)}) · {storageStats.annotation_files} notes · {storageStats.draft_files} drafts · {formatKb(storageStats.total_bytes)}
           </div>
         {/if}
         <div class="hist-clear-row">
@@ -564,11 +803,10 @@
               type="button"
               class="ai-test-btn"
               on:click={() => void handlePruneAiCache()}
-              title="仅删除源文档已不存在的失效 AI 缓存，或清理超出 200 篇上限的最旧记录，不影响正在阅读的文档"
-            >🧹 清理失效记录</button>
+            >{$t("ai.cachePrune")}</button>
           {/if}
           <button type="button" class="ai-test-btn" on:click={() => void handleClearAllAiHistory()}>
-            🗑 清空全部 AI 缓存
+            {$t("ai.cacheClear")}
           </button>
           {#if storageStats?.data_dir}
             <button
@@ -576,7 +814,7 @@
               class="ai-test-btn"
               on:click={() => void copyDataDirPath()}
               title={storageStats.data_dir}
-            >{copiedDataDir ? "✓ 已复制路径" : "📋 复制数据目录"}</button>
+            >{copiedDataDir ? $t("ai.cacheCopied") : $t("ai.cacheCopyDir")}</button>
           {/if}
           {#if clearHistMsg}
             <span class="cc-msg ok">{clearHistMsg}</span>
@@ -586,7 +824,7 @@
     </div>
 
     <div class="ai-prompts">
-      <div class="ai-sub">自定义划词指令</div>
+      <div class="ai-sub">{$t("ai.customPromptsTitle")}</div>
       {#each $aiConfig.customPrompts as cp}
         <div class="cp-item">
           <span class="cp-name">{cp.name}</span>
@@ -595,20 +833,20 @@
         </div>
       {/each}
       <div class="cp-add">
-        <input class="ai-input sm" type="text" placeholder="按钮名" bind:value={newPromptName} />
-        <input class="ai-input" type="text" placeholder="提示词内容" bind:value={newPromptText} />
+        <input class="ai-input sm" type="text" placeholder={$t("ai.customPromptName")} bind:value={newPromptName} />
+        <input class="ai-input" type="text" placeholder={$t("ai.customPromptText")} bind:value={newPromptText} />
         <button type="button" class="ai-mini" on:click={addCustomPrompt}>+</button>
       </div>
     </div>
 
     <details class="ai-shortcuts">
       <summary class="ai-sub shortcut-sum">
-        <span>快捷键自定义</span>
-        <button type="button" class="sc-reset" on:click|stopPropagation|preventDefault={resetShortcuts}>恢复默认</button>
+        <span>{$t("ai.shortcutsTitle")}</span>
+        <button type="button" class="sc-reset" on:click|stopPropagation|preventDefault={resetShortcuts}>{$t("ai.shortcutsReset")}</button>
       </summary>
       <div class="sc-grid">
         <label class="ai-row">
-          <span class="ai-label">AI 抽屉</span>
+          <span class="ai-label">{$t("ai.scTogglePanel")}</span>
           <input
             class="ai-input"
             type="text"
@@ -617,7 +855,7 @@
           />
         </label>
         <label class="ai-row">
-          <span class="ai-label">指令改写</span>
+          <span class="ai-label">{$t("ai.scInlineEdit")}</span>
           <input
             class="ai-input"
             type="text"
@@ -626,7 +864,7 @@
           />
         </label>
         <label class="ai-row">
-          <span class="ai-label">智能粘贴</span>
+          <span class="ai-label">{$t("ai.scSmartPaste")}</span>
           <input
             class="ai-input"
             type="text"
@@ -635,7 +873,7 @@
           />
         </label>
         <label class="ai-row">
-          <span class="ai-label">幽灵续写</span>
+          <span class="ai-label">{$t("ai.scToggleGhost")}</span>
           <input
             class="ai-input"
             type="text"
@@ -673,6 +911,96 @@
     border: 1px solid var(--border-soft);
     border-radius: 6px;
     background: var(--bg-soft);
+  }
+  .quick-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+  .quick-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--fg-soft);
+  }
+  .quick-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+  .quick-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg-soft);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .quick-chip:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .quick-chip.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .free-pill {
+    font-style: normal;
+    font-size: 9.5px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: color-mix(in srgb, #16a34a 15%, transparent);
+    color: #15803d;
+  }
+  .ai-link-btn {
+    padding: 3px 8px;
+    border-radius: 4px;
+    border: 1px solid var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 11px;
+    white-space: nowrap;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .detect-ok {
+    font-size: 11px;
+    color: #15803d;
+  }
+  .privacy-note {
+    font-size: 11px;
+    color: var(--fg-muted);
+    line-height: 1.4;
+  }
+  .local-scan-row {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+  }
+  .primary-test {
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .ai-adv {
+    border-top: 1px dashed var(--border-soft);
+    padding-top: 0.4rem;
+  }
+  .adv-sum {
+    cursor: pointer;
+    user-select: none;
+  }
+  .adv-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin-top: 0.4rem;
   }
   .cc-panel {
     display: flex;
@@ -776,12 +1104,6 @@
     color: var(--fg-soft);
     font-size: 11.5px;
     line-height: 1.5;
-  }
-  .cc-live-hint code {
-    font-size: 11px;
-    padding: 0 3px;
-    border-radius: 3px;
-    background: var(--bg-soft);
   }
   .ai-row {
     display: flex;

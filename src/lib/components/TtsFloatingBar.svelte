@@ -21,6 +21,8 @@
   import { activeId } from "../stores/doc.ts";
   import { isMobileShell } from "../mobile/store.ts";
   import { isMobile } from "../tauri/fs.ts";
+  import { settings } from "../stores/settings.ts";
+  import { t } from "../i18n/index.ts";
 
   export let onRequestStart: () => void = () => {};
 
@@ -40,41 +42,64 @@
 
   $: isEbook = Boolean($activeBooks[$activeId]);
   $: aiTts = $aiConfig.tts ?? DEFAULT_AI_TTS;
+  $: locale = $settings.locale;
   $: sleepBadge =
     $ttsState.sleepMode === "chapter"
-      ? "本章停"
+      ? $t("tts.sleepChapterBadge")
       : $ttsState.sleepMode !== "off" && $ttsState.sleepRemainingSec > 0
         ? formatSleepCountdown($ttsState.sleepRemainingSec)
         : "";
 
-  const SLEEP_OPTIONS: { id: TtsSleepMode; label: string }[] = [
-    { id: "off", label: "关闭定时" },
-    { id: "15m", label: "15 分钟后停止" },
-    { id: "30m", label: "30 分钟后停止" },
-    { id: "60m", label: "60 分钟后停止" },
-    { id: "chapter", label: "读完本章停止" },
+  $: SLEEP_OPTIONS = [
+    { id: "off" as TtsSleepMode, label: $t("tts.sleepOff") },
+    { id: "15m" as TtsSleepMode, label: $t("tts.sleep15") },
+    { id: "30m" as TtsSleepMode, label: $t("tts.sleep30") },
+    { id: "60m" as TtsSleepMode, label: $t("tts.sleep60") },
+    { id: "chapter" as TtsSleepMode, label: $t("tts.sleepChapter") },
   ];
 
-  const AI_TTS_PRESETS = [
-    {
-      label: "硅基流动 CosyVoice2",
-      baseUrl: "https://api.siliconflow.cn/v1",
-      model: "FunAudioLLM/CosyVoice2-0.5B",
-      voice: "FunAudioLLM/CosyVoice2-0.5B:alex",
-    },
-    {
-      label: "OpenAI tts-1",
-      baseUrl: "https://api.openai.com/v1",
-      model: "tts-1",
-      voice: "alloy",
-    },
-    {
-      label: "本机 Kokoro (:8880)",
-      baseUrl: "http://127.0.0.1:8880/v1",
-      model: "kokoro",
-      voice: "zf_xiaobei",
-    },
-  ];
+  $: AI_TTS_PRESETS =
+    locale === "en"
+      ? [
+          {
+            label: "OpenAI tts-1",
+            baseUrl: "https://api.openai.com/v1",
+            model: "tts-1",
+            voice: "alloy",
+          },
+          {
+            label: "Local Kokoro (:8880)",
+            baseUrl: "http://127.0.0.1:8880/v1",
+            model: "kokoro",
+            voice: "af_heart",
+          },
+          {
+            label: "SiliconFlow CosyVoice2",
+            baseUrl: "https://api.siliconflow.cn/v1",
+            model: "FunAudioLLM/CosyVoice2-0.5B",
+            voice: "FunAudioLLM/CosyVoice2-0.5B:alex",
+          },
+        ]
+      : [
+          {
+            label: "硅基流动 CosyVoice2",
+            baseUrl: "https://api.siliconflow.cn/v1",
+            model: "FunAudioLLM/CosyVoice2-0.5B",
+            voice: "FunAudioLLM/CosyVoice2-0.5B:alex",
+          },
+          {
+            label: "OpenAI tts-1",
+            baseUrl: "https://api.openai.com/v1",
+            model: "tts-1",
+            voice: "alloy",
+          },
+          {
+            label: "本机 Kokoro (:8880)",
+            baseUrl: "http://127.0.0.1:8880/v1",
+            model: "kokoro",
+            voice: "zf_xiaobei",
+          },
+        ];
 
   function refreshVoices() {
     void listAvailableVoiceOptions().then((list) => {
@@ -182,65 +207,65 @@
   style="left: {posX}px; top: {posY}px;"
   on:pointerdown={startDrag}
   role="region"
-  aria-label="全局悬浮听书控制条"
+  aria-label={$t("tts.regionLabel")}
 >
   {#if collapsed}
     <div class="tts-mini-pill">
-      <span class="tts-grip" title="按住拖动">⠿</span>
+      <span class="tts-grip" title={$t("tts.dragTitle")}>⠿</span>
       <button
         type="button"
         class="tts-icon-btn play"
         on:click={handlePrimaryPlayClick}
-        title={$ttsState.playing ? "暂停" : "播放"}
+        title={$ttsState.playing ? $t("tts.pause") : $t("tts.play")}
       >{$ttsState.playing ? "⏸" : "▶"}</button>
       <span class="tts-mini-progress">
         {#if $ttsState.totalSegments > 0}
           {$ttsState.currentSegment + 1}/{$ttsState.totalSegments}
         {:else}
-          听书
+          {$t("tts.idleLabel")}
         {/if}
       </span>
       {#if sleepBadge}
         <span class="tts-badge">{sleepBadge}</span>
       {/if}
-      <button type="button" class="tts-icon-btn" on:click={() => (collapsed = false)} title="展开听书条">⤢</button>
-      <button type="button" class="tts-icon-btn" on:click={closeTtsBar} title="关闭听书条">×</button>
+      <button type="button" class="tts-icon-btn" on:click={() => (collapsed = false)} title={$t("tts.expand")}>⤢</button>
+      <button type="button" class="tts-icon-btn" on:click={closeTtsBar} title={$t("tts.close")}>×</button>
     </div>
   {:else}
     <div class="tts-bar-row">
-      <span class="tts-grip" title="按住拖动悬浮听书条">⠿</span>
+      <span class="tts-grip" title={$t("tts.dragTitle")}>⠿</span>
       <button
         type="button"
         class="tts-icon-btn"
         on:click={() => stepTts(-1)}
         disabled={$ttsState.totalSegments === 0}
-        title="上一句"
+        title={$t("tts.prev")}
       >⏮</button>
       <button
         type="button"
         class="tts-icon-btn play"
         on:click={handlePrimaryPlayClick}
-        title={$ttsState.playing ? "暂停" : "开始/继续朗读"}
+        title={$ttsState.playing ? $t("tts.pause") : $t("tts.play")}
       >{$ttsState.loadingAudio ? "…" : $ttsState.playing ? "⏸" : "▶"}</button>
       <button
         type="button"
         class="tts-icon-btn"
         on:click={() => stepTts(1)}
         disabled={$ttsState.totalSegments === 0}
-        title="下一句"
+        title={$t("tts.next")}
       >⏭</button>
       <button
         type="button"
         class="tts-icon-btn"
         on:click={() => restartTtsFromBeginning()}
-        title="从头重新朗读"
+        title={$t("tts.restart")}
       >↺</button>
       <button
         type="button"
         class="tts-icon-btn"
         on:click={() => stopTts({ preserveBreakpoint: true })}
         disabled={!$ttsState.playing && !$ttsState.paused}
-        title="停止（保留续听断点）"
+        title={$t("tts.stop")}
       >⏹</button>
 
       <div class="tts-meta">
@@ -249,7 +274,7 @@
             {#if $ttsState.totalSegments > 0}
               {$ttsState.currentSegment + 1}/{$ttsState.totalSegments}
             {:else}
-              待机
+              {$t("tts.standby")}
             {/if}
           </span>
           <span
@@ -257,10 +282,10 @@
             class:ai={aiTts.enabled}
             class:native={!aiTts.enabled && ($ttsState.engine === "native" || isMobile)}
             title={!aiTts.enabled && ($ttsState.engine === "native" || isMobile)
-              ? "原生系统后台语音引擎：支持锁屏息屏连续听书与蓝牙耳机操控"
+              ? $t("tts.engineNativeTitle")
               : undefined}
           >
-            {aiTts.enabled ? "AI语音" : $ttsState.engine === "native" || isMobile ? "锁屏原生" : "系统离线"}
+            {aiTts.enabled ? $t("tts.engineAi") : $ttsState.engine === "native" || isMobile ? $t("tts.engineNative") : $t("tts.engineWeb")}
           </span>
           {#if isEbook}
             <button
@@ -268,8 +293,8 @@
               class="tts-chip"
               class:active={$ttsState.autoNextChapter}
               on:click={() => setTtsAutoNextChapter(!$ttsState.autoNextChapter)}
-              title="读完本章后自动切换并连播下一章"
-            >连播</button>
+              title={$t("tts.autoNextTitle")}
+            >{$t("tts.autoNext")}</button>
           {/if}
         </div>
         <div class="tts-snippet" title={$ttsState.error || $ttsState.currentText}>
@@ -278,7 +303,7 @@
           {:else if $ttsState.currentText}
             {$ttsState.currentText}
           {:else}
-            点 ▶ 开读，或在正文段落悬停点 🔊 / 右键从此处朗读
+            {$t("tts.hint")}
           {/if}
         </div>
       </div>
@@ -287,8 +312,8 @@
         class="tts-rate-select"
         value={$ttsState.rate}
         on:change={(e) => setTtsRate(Number(e.currentTarget.value))}
-        title="语速"
-        aria-label="语速"
+        title={$t("tts.rateTitle")}
+        aria-label={$t("tts.rateTitle")}
       >
         <option value={0.75}>0.75x</option>
         <option value={1.0}>1.0x</option>
@@ -307,8 +332,8 @@
             showSleepMenu = !showSleepMenu;
             showVoicePanel = false;
           }}
-          title="睡眠定时"
-        >🌙 {sleepBadge || "定时"}</button>
+          title={$t("tts.sleepBtn")}
+        >🌙 {sleepBadge || $t("tts.sleepBtn")}</button>
         {#if showSleepMenu}
           <div class="tts-pop sleep-pop" role="menu">
             {#each SLEEP_OPTIONS as opt}
@@ -337,23 +362,23 @@
             showSleepMenu = false;
             refreshVoices();
           }}
-          title="语音源与音色设置"
-        >🎙 音色</button>
+          title={$t("tts.voiceTitle")}
+        >🎙 {$t("tts.voiceBtn")}</button>
         {#if showVoicePanel}
           <div class="tts-pop voice-pop">
             <div class="vp-section">
               <div class="vp-title">
                 {$ttsState.engine === "native" || isMobile
-                  ? "原生锁屏离线语音（息屏连播 / 蓝牙操控）"
-                  : "系统离线语音（零联网）"}
+                  ? $t("tts.voiceNativeTitle")
+                  : $t("tts.voiceWebTitle")}
               </div>
               <select
                 class="vp-input"
                 value={$ttsState.voiceURI}
                 on:change={(e) => setTtsVoice(e.currentTarget.value)}
-                aria-label="选择系统音色"
+                aria-label={$t("tts.voiceBtn")}
               >
-                <option value="">默认系统语音（自动中/英）</option>
+                <option value="">{$t("tts.voiceDefault")}</option>
                 {#each voices as v}
                   <option value={v.id}>{v.name}</option>
                 {/each}
@@ -369,7 +394,7 @@
                   checked={aiTts.enabled}
                   on:change={(e) => patchAiTts({ enabled: e.currentTarget.checked })}
                 />
-                <span>启用 AI 拟人语音（双句预取 / 关闭零请求）</span>
+                <span>{$t("tts.aiEnable")}</span>
               </label>
 
               <div class="vp-presets">
@@ -383,21 +408,21 @@
               </div>
 
               <label class="vp-field">
-                <span>Base URL（留空复用当前 AI 配置）</span>
+                <span>{$t("tts.aiBaseUrl")}</span>
                 <input
                   type="text"
                   class="vp-input"
-                  placeholder="如 https://api.siliconflow.cn/v1"
+                  placeholder="https://api.openai.com/v1"
                   value={aiTts.baseUrl}
                   on:input={(e) => patchAiTts({ baseUrl: e.currentTarget.value })}
                 />
               </label>
               <label class="vp-field">
-                <span>API Key（留空复用当前 AI 配置）</span>
+                <span>{$t("tts.aiApiKey")}</span>
                 <input
                   type="password"
                   class="vp-input"
-                  placeholder="本机 Kokoro 可留空"
+                  placeholder={$t("tts.aiKeyPlaceholder")}
                   value={aiTts.apiKey}
                   on:input={(e) => patchAiTts({ apiKey: e.currentTarget.value })}
                 />
@@ -427,8 +452,8 @@
         {/if}
       </div>
 
-      <button type="button" class="tts-icon-btn" on:click={() => (collapsed = true)} title="收起为迷你胶囊">–</button>
-      <button type="button" class="tts-icon-btn" on:click={closeTtsBar} title="停止并关闭听书条">×</button>
+      <button type="button" class="tts-icon-btn" on:click={() => (collapsed = true)} title={$t("tts.collapse")}>–</button>
+      <button type="button" class="tts-icon-btn" on:click={closeTtsBar} title={$t("tts.close")}>×</button>
     </div>
   {/if}
 </div>

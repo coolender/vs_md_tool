@@ -1675,6 +1675,185 @@ pub async fn ai_chat_complete(req: AiCompleteRequest) -> Result<String, String> 
     extract_complete_text(&val).ok_or_else(|| "模型返回内容为空".to_string())
 }
 
+#[derive(Deserialize)]
+pub struct AiListModelsRequest {
+    pub base_url: String,
+    pub api_key: String,
+    pub proxy_url: Option<String>,
+    pub protocol: Option<String>,
+    pub auth_mode: Option<String>,
+    pub live_source: Option<String>,
+}
+
+#[derive(Clone, Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedLocalProvider {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub models: Vec<String>,
+}
+
+fn normalize_models_endpoint(base_url: &str, protocol: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return if protocol == "anthropic" {
+            "https://api.anthropic.com/v1/models".to_string()
+        } else {
+            "https://api.openai.com/v1/models".to_string()
+        };
+    }
+    if trimmed.ends_with("/models") {
+        return trimmed.to_string();
+    }
+    let cleaned = trimmed
+        .trim_end_matches("/chat/completions")
+        .trim_end_matches("/responses")
+        .trim_end_matches("/messages")
+        .trim_end_matches('/');
+    if cleaned.ends_with("/v1")
+        || cleaned.ends_with("/v4")
+        || cleaned.ends_with("/openai")
+        || cleaned.ends_with("/compatible-mode/v1")
+    {
+        return format!("{cleaned}/models");
+    }
+    format!("{cleaned}/v1/models")
+}
+
+fn parse_models_response_json(val: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    let push_id = |raw: &str, out: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
+        let stripped = raw.trim().strip_prefix("models/").unwrap_or(raw.trim());
+        if !stripped.is_empty() && seen.insert(stripped.to_string()) {
+            out.push(stripped.to_string());
+        }
+    };
+
+    if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                push_id(id, &mut out, &mut seen);
+            }
+        }
+    } else if let Some(arr) = val.get("models").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(name) = item
+                .get("name")
+                .or_else(|| item.get("id"))
+                .and_then(|v| v.as_str())
+            {
+                push_id(name, &mut out, &mut seen);
+            }
+        }
+    }
+
+    out.sort();
+    out.truncate(150);
+    out
+}
+
+#[tauri::command]
+pub async fn ai_list_models(req: AiListModelsRequest) -> Result<Vec<String>, String> {
+    let params = resolve_effective_params(
+        &req.base_url,
+        &req.api_key,
+        "",
+        req.protocol.as_deref(),
+        req.auth_mode.as_deref(),
+        req.live_source.as_deref(),
+    )?;
+    let endpoint = normalize_models_endpoint(&params.base_url, &params.protocol);
+    let client = build_http_client(&endpoint, req.proxy_url.as_deref(), 20)?;
+    let mut http_req = client.get(&endpoint);
+    if params.protocol == "anthropic" {
+        http_req = http_req.header("anthropic-version", "2023-06-01");
+        if !params.api_key.is_empty() {
+            if params.auth_mode == "bearer" {
+                http_req = http_req.bearer_auth(&params.api_key);
+            } else {
+                http_req = http_req.header("x-api-key", &params.api_key);
+            }
+        }
+    } else if !params.api_key.is_empty() {
+        http_req = http_req.bearer_auth(&params.api_key);
+    }
+
+    let resp = http_req
+        .send()
+        .await
+        .map_err(|e| format!("拉取模型列表失败: {e}"))?;
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("读取模型响应失败: {e}"))?;
+    if !status.is_success() {
+        let brief: String = text.chars().take(240).collect();
+        return Err(format!("HTTP {status}: {brief}"));
+    }
+    let val: Value =
+        serde_json::from_str(&text).map_err(|e| format!("解析模型 JSON 失败: {e}"))?;
+    Ok(parse_models_response_json(&val))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn probe_local_provider(
+    id: &str,
+    name: &str,
+    base_url: &str,
+    probe_url: &str,
+) -> Option<DetectedLocalProvider> {
+    let client = build_http_client(probe_url, None, 2).ok()?;
+    let resp = client.get(probe_url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val: Value = resp.json().await.ok()?;
+    let models = parse_models_response_json(&val);
+    Some(DetectedLocalProvider {
+        id: id.to_string(),
+        name: name.to_string(),
+        base_url: base_url.to_string(),
+        models,
+    })
+}
+
+#[tauri::command]
+pub async fn ai_detect_local_providers() -> Result<Vec<DetectedLocalProvider>, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        return Ok(Vec::new());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let (ollama, lmstudio) = tokio::join!(
+            probe_local_provider(
+                "ollama",
+                "Ollama",
+                "http://127.0.0.1:11434/v1",
+                "http://127.0.0.1:11434/api/tags",
+            ),
+            probe_local_provider(
+                "lmstudio",
+                "LM Studio",
+                "http://127.0.0.1:1234/v1",
+                "http://127.0.0.1:1234/v1/models",
+            ),
+        );
+        let mut found = Vec::new();
+        if let Some(p) = ollama {
+            found.push(p);
+        }
+        if let Some(p) = lmstudio {
+            found.push(p);
+        }
+        Ok(found)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1885,5 +2064,55 @@ experimental_bearer_token = "PROXY_MANAGED"
             &mut t3,
         );
         assert_eq!((i3, o3, t3), (200, 50, 250));
+    }
+
+    #[test]
+    fn models_endpoint_and_parser_cover_global_and_local_providers() {
+        assert_eq!(
+            normalize_models_endpoint("https://api.openai.com/v1", "openai"),
+            "https://api.openai.com/v1/models"
+        );
+        assert_eq!(
+            normalize_models_endpoint(
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                "openai"
+            ),
+            "https://generativelanguage.googleapis.com/v1beta/openai/models"
+        );
+        assert_eq!(
+            normalize_models_endpoint("https://open.bigmodel.cn/api/paas/v4", "openai"),
+            "https://open.bigmodel.cn/api/paas/v4/models"
+        );
+        assert_eq!(
+            normalize_models_endpoint("https://api.anthropic.com", "anthropic"),
+            "https://api.anthropic.com/v1/models"
+        );
+        assert_eq!(
+            normalize_models_endpoint("https://api.deepseek.com/chat/completions", "openai"),
+            "https://api.deepseek.com/v1/models"
+        );
+
+        let openai_val = json!({
+            "data": [
+                {"id": "models/gemini-2.5-flash"},
+                {"id": "gpt-4o-mini"},
+                {"id": "gpt-4o-mini"}
+            ]
+        });
+        assert_eq!(
+            parse_models_response_json(&openai_val),
+            vec!["gemini-2.5-flash", "gpt-4o-mini"]
+        );
+
+        let ollama_val = json!({
+            "models": [
+                {"name": "qwen2.5:7b"},
+                {"name": "llama3.2:latest"}
+            ]
+        });
+        assert_eq!(
+            parse_models_response_json(&ollama_val),
+            vec!["llama3.2:latest", "qwen2.5:7b"]
+        );
     }
 }

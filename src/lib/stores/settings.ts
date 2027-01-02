@@ -21,13 +21,22 @@ export interface Settings {
   locale: "zh" | "en";
 }
 
+/** 按浏览器/WebView 系统语言自动选择默认界面语言：中文系统进 zh，其余地区（欧美日韩等）进 en */
+export function detectDefaultLocale(navLang?: string): "zh" | "en" {
+  const raw = (navLang ?? "").trim();
+  if (!raw) return "zh";
+  return /^zh\b/i.test(raw) ? "zh" : "en";
+}
+
 const DEFAULTS: Settings = {
   autoSave: true,
   autoSaveDelay: 300000,
   watchFiles: true,
   sidebarVisible: true,
   sidebarWidth: 260,
-  locale: "zh",
+  locale: detectDefaultLocale(
+    typeof navigator !== "undefined" ? navigator.language : "",
+  ),
 };
 
 const STORAGE_KEY = "vsmreader.settings";

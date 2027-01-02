@@ -4,105 +4,302 @@ import type { AiProtocol, CcLiveSource } from "./types.ts";
 export interface ProviderPreset {
   id: string;
   name: string;
+  nameEn?: string;
   baseUrl: string;
   defaultModel: string;
   needsApiKey: boolean;
   protocol?: AiProtocol;
   liveSource?: CcLiveSource;
+  region?: "global" | "zh" | "local" | "cc";
+  keyUrl?: string;
+  freeTier?: boolean;
+  suggestedModels?: string[];
 }
 
 export const PROVIDER_PRESETS: ProviderPreset[] = [
   {
+    id: "gemini",
+    name: "Google Gemini",
+    nameEn: "Google Gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    defaultModel: "gemini-2.5-flash",
+    needsApiKey: true,
+    protocol: "openai",
+    region: "global",
+    keyUrl: "https://aistudio.google.com/apikey",
+    freeTier: true,
+    suggestedModels: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+  },
+  {
+    id: "openrouter",
+    name: "OpenRouter",
+    nameEn: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    defaultModel: "google/gemini-2.5-flash:free",
+    needsApiKey: true,
+    protocol: "openai",
+    region: "global",
+    keyUrl: "https://openrouter.ai/keys",
+    freeTier: true,
+    suggestedModels: [
+      "google/gemini-2.5-flash:free",
+      "openai/gpt-4o-mini",
+      "anthropic/claude-sonnet-4",
+      "deepseek/deepseek-chat-v3-0324:free",
+    ],
+  },
+  {
+    id: "openai",
+    name: "OpenAI",
+    nameEn: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    defaultModel: "gpt-4o-mini",
+    needsApiKey: true,
+    protocol: "openai",
+    region: "global",
+    keyUrl: "https://platform.openai.com/api-keys",
+    suggestedModels: ["gpt-4o-mini", "gpt-4.1-mini", "gpt-4o", "gpt-4.1"],
+  },
+  {
+    id: "anthropic",
+    name: "Anthropic / Claude (原生 Messages)",
+    nameEn: "Claude (Anthropic)",
+    baseUrl: "https://api.anthropic.com",
+    defaultModel: "claude-sonnet-4-5",
+    needsApiKey: true,
+    protocol: "anthropic",
+    region: "global",
+    keyUrl: "https://console.anthropic.com/settings/keys",
+    suggestedModels: ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-1"],
+  },
+  {
+    id: "groq",
+    name: "Groq（高速免费额度）",
+    nameEn: "Groq",
+    baseUrl: "https://api.groq.com/openai/v1",
+    defaultModel: "llama-3.3-70b-versatile",
+    needsApiKey: true,
+    protocol: "openai",
+    region: "global",
+    keyUrl: "https://console.groq.com/keys",
+    freeTier: true,
+    suggestedModels: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen-qwq-32b"],
+  },
+  {
+    id: "mistral",
+    name: "Mistral AI",
+    nameEn: "Mistral AI",
+    baseUrl: "https://api.mistral.ai/v1",
+    defaultModel: "mistral-small-latest",
+    needsApiKey: true,
+    protocol: "openai",
+    region: "global",
+    keyUrl: "https://console.mistral.ai/api-keys",
+    suggestedModels: ["mistral-small-latest", "mistral-medium-latest", "codestral-latest"],
+  },
+  {
+    id: "xai",
+    name: "xAI Grok",
+    nameEn: "xAI Grok",
+    baseUrl: "https://api.x.ai/v1",
+    defaultModel: "grok-3-mini",
+    needsApiKey: true,
+    protocol: "openai",
+    region: "global",
+    keyUrl: "https://console.x.ai/",
+    suggestedModels: ["grok-3-mini", "grok-3"],
+  },
+  {
     id: "deepseek",
     name: "DeepSeek",
+    nameEn: "DeepSeek",
     baseUrl: "https://api.deepseek.com",
     defaultModel: "deepseek-chat",
     needsApiKey: true,
     protocol: "openai",
+    region: "zh",
+    keyUrl: "https://platform.deepseek.com/api_keys",
+    suggestedModels: ["deepseek-chat", "deepseek-reasoner"],
+  },
+  {
+    id: "siliconflow",
+    name: "硅基流动 (SiliconFlow)",
+    nameEn: "SiliconFlow",
+    baseUrl: "https://api.siliconflow.cn/v1",
+    defaultModel: "Qwen/Qwen2.5-7B-Instruct",
+    needsApiKey: true,
+    region: "zh",
+    keyUrl: "https://cloud.siliconflow.cn/account/ak",
+    suggestedModels: ["Qwen/Qwen2.5-7B-Instruct", "deepseek-ai/DeepSeek-V3"],
+  },
+  {
+    id: "qwen",
+    name: "通义千问 (Qwen)",
+    nameEn: "Qwen (DashScope)",
+    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    defaultModel: "qwen-plus",
+    needsApiKey: true,
+    region: "zh",
+    suggestedModels: ["qwen-plus", "qwen-turbo", "qwen-max"],
+  },
+  {
+    id: "glm",
+    name: "智谱 GLM",
+    nameEn: "Zhipu GLM",
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    defaultModel: "glm-4-flash",
+    needsApiKey: true,
+    region: "zh",
+    freeTier: true,
+    suggestedModels: ["glm-4-flash", "glm-4-plus"],
+  },
+  {
+    id: "kimi",
+    name: "Kimi (Moonshot)",
+    nameEn: "Kimi (Moonshot)",
+    baseUrl: "https://api.moonshot.cn/v1",
+    defaultModel: "moonshot-v1-8k",
+    needsApiKey: true,
+    region: "zh",
+    suggestedModels: ["moonshot-v1-8k", "moonshot-v1-32k"],
+  },
+  {
+    id: "ollama",
+    name: "Ollama (本地离线)",
+    nameEn: "Ollama (Local)",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    defaultModel: "qwen2.5:7b",
+    needsApiKey: false,
+    region: "local",
+    suggestedModels: ["qwen2.5:7b", "llama3.2:latest", "gemma3:4b"],
+  },
+  {
+    id: "lmstudio",
+    name: "LM Studio (本地离线)",
+    nameEn: "LM Studio (Local)",
+    baseUrl: "http://127.0.0.1:1234/v1",
+    defaultModel: "local-model",
+    needsApiKey: false,
+    region: "local",
   },
   {
     id: "cc-switch-claude",
     name: "CC Switch 实时跟随 (Claude 线路)",
+    nameEn: "CC Switch Live (Claude)",
     baseUrl: "cc-switch://claude",
     defaultModel: "",
     needsApiKey: false,
     protocol: "anthropic",
     liveSource: "claude",
+    region: "cc",
   },
   {
     id: "cc-switch-codex",
     name: "CC Switch 实时跟随 (Codex 线路)",
+    nameEn: "CC Switch Live (Codex)",
     baseUrl: "cc-switch://codex",
     defaultModel: "",
     needsApiKey: false,
     protocol: "openai-responses",
     liveSource: "codex",
-  },
-  {
-    id: "anthropic",
-    name: "Anthropic / Claude (原生 Messages)",
-    baseUrl: "https://api.anthropic.com",
-    defaultModel: "claude-sonnet-4-5",
-    needsApiKey: true,
-    protocol: "anthropic",
-  },
-  {
-    id: "qwen",
-    name: "通义千问 (Qwen)",
-    baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    defaultModel: "qwen-plus",
-    needsApiKey: true,
-  },
-  {
-    id: "glm",
-    name: "智谱 GLM",
-    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
-    defaultModel: "glm-4-flash",
-    needsApiKey: true,
-  },
-  {
-    id: "kimi",
-    name: "Kimi (Moonshot)",
-    baseUrl: "https://api.moonshot.cn/v1",
-    defaultModel: "moonshot-v1-8k",
-    needsApiKey: true,
-  },
-  {
-    id: "siliconflow",
-    name: "硅基流动 (SiliconFlow)",
-    baseUrl: "https://api.siliconflow.cn/v1",
-    defaultModel: "Qwen/Qwen2.5-7B-Instruct",
-    needsApiKey: true,
-  },
-  {
-    id: "openai",
-    name: "OpenAI",
-    baseUrl: "https://api.openai.com/v1",
-    defaultModel: "gpt-4o-mini",
-    needsApiKey: true,
-  },
-  {
-    id: "gemini",
-    name: "Google Gemini (OpenAI 兼容)",
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-    defaultModel: "gemini-2.5-flash",
-    needsApiKey: true,
-  },
-  {
-    id: "openrouter",
-    name: "OpenRouter",
-    baseUrl: "https://openrouter.ai/api/v1",
-    defaultModel: "openai/gpt-4o-mini",
-    needsApiKey: true,
-  },
-  {
-    id: "ollama",
-    name: "Ollama (本地离线)",
-    baseUrl: "http://localhost:11434/v1",
-    defaultModel: "qwen2.5:7b",
-    needsApiKey: false,
+    region: "cc",
   },
 ];
+
+const ORDER_EN = [
+  "gemini",
+  "openrouter",
+  "openai",
+  "anthropic",
+  "groq",
+  "mistral",
+  "xai",
+  "deepseek",
+  "ollama",
+  "lmstudio",
+  "siliconflow",
+  "qwen",
+  "glm",
+  "kimi",
+  "cc-switch-claude",
+  "cc-switch-codex",
+];
+
+const ORDER_ZH = [
+  "deepseek",
+  "gemini",
+  "openai",
+  "anthropic",
+  "openrouter",
+  "siliconflow",
+  "qwen",
+  "glm",
+  "kimi",
+  "groq",
+  "mistral",
+  "xai",
+  "ollama",
+  "lmstudio",
+  "cc-switch-claude",
+  "cc-switch-codex",
+];
+
+export function getPresetDisplayName(
+  preset: ProviderPreset,
+  locale: "zh" | "en",
+): string {
+  return locale === "en" ? preset.nameEn || preset.name : preset.name;
+}
+
+export function getOrderedPresets(
+  locale: "zh" | "en",
+  isMobileDevice: boolean,
+): ProviderPreset[] {
+  const order = locale === "en" ? ORDER_EN : ORDER_ZH;
+  const rank = new Map(order.map((id, idx) => [id, idx]));
+  return PROVIDER_PRESETS.filter(
+    (p) => !(isMobileDevice && p.region === "cc"),
+  ).sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999));
+}
+
+export function getQuickStartPresets(
+  locale: "zh" | "en",
+  isMobileDevice: boolean,
+): ProviderPreset[] {
+  const ids =
+    locale === "en"
+      ? isMobileDevice
+        ? ["gemini", "openrouter", "openai", "anthropic", "groq"]
+        : ["gemini", "openrouter", "openai", "anthropic", "ollama"]
+      : isMobileDevice
+        ? ["deepseek", "gemini", "openrouter", "openai", "siliconflow"]
+        : ["deepseek", "gemini", "openrouter", "openai", "ollama"];
+  return ids
+    .map((id) => PROVIDER_PRESETS.find((p) => p.id === id))
+    .filter((p): p is ProviderPreset => Boolean(p));
+}
+
+/** 根据用户粘贴的 API Key 前缀自动识别主流服务商、协议与 Base URL */
+export function detectProviderFromApiKey(rawKey: string): ProviderPreset | null {
+  const key = rawKey.trim();
+  if (!key) return null;
+  let id: string | null = null;
+  if (/^AIza[0-9A-Za-z_-]{20,}$/.test(key)) {
+    id = "gemini";
+  } else if (/^sk-ant-[0-9A-Za-z_-]{10,}$/.test(key)) {
+    id = "anthropic";
+  } else if (/^sk-or-v1-[0-9A-Za-z_-]{10,}$/.test(key)) {
+    id = "openrouter";
+  } else if (/^gsk_[0-9A-Za-z_-]{10,}$/.test(key)) {
+    id = "groq";
+  } else if (/^xai-[0-9A-Za-z_-]{10,}$/.test(key)) {
+    id = "xai";
+  } else if (/^sk-proj-[0-9A-Za-z_-]{10,}$/.test(key)) {
+    id = "openai";
+  }
+  if (!id) return null;
+  return PROVIDER_PRESETS.find((p) => p.id === id) ?? null;
+}
 
 export function buildCopilotSystemPrompt(locale: "zh" | "en" = "zh"): string {
   if (locale === "en") {

@@ -25,6 +25,13 @@ export interface CcSwitchDetectResult {
   targets: DetectedCcTarget[];
 }
 
+export interface DetectedLocalProvider {
+  id: "ollama" | "lmstudio";
+  name: string;
+  baseUrl: string;
+  models: string[];
+}
+
 export interface AiProfile {
   id: string;
   name: string;

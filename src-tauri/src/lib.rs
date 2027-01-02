@@ -223,6 +223,8 @@ pub fn run() {
             ai::ai_chat_stream,
             ai::ai_cancel_stream,
             ai::ai_chat_complete,
+            ai::ai_list_models,
+            ai::ai_detect_local_providers,
             ai::ai_tts_speech,
             ai::detect_cc_switch_configs,
             search::search_in_dir,
