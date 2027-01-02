@@ -1,10 +1,16 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { mode, cycleMode } from "../stores/mode.ts";
-  import { doc, openNew, markSaved, openFileInTab } from "../stores/doc.ts";
+  import { doc, openNew, markSaved } from "../stores/doc.ts";
   import { basename } from "../utils.ts";
   import { theme } from "../theme/theme.ts";
-  import { openFile, saveFile, saveAsFile, readTextFile, isTauri, isMobile, isWindows } from "../tauri/fs.ts";
+  import { saveFile, saveAsFile, isTauri, isMobile, isWindows } from "../tauri/fs.ts";
+  import {
+    openDocumentDialog,
+    openDocumentFromPath,
+    convertTabToEditableMarkdown,
+    savePdfCompanionNote,
+  } from "../formats/loader.ts";
   import { pushRecent, recentFiles } from "../stores/recent.ts";
   import { settings, updateSettings } from "../stores/settings.ts";
   import {
@@ -60,11 +66,7 @@
     busy = true;
     showOpenMenu = false;
     try {
-      const res = await openFile();
-      if (res) {
-        openFileInTab(res.path, res.content);
-        pushRecent(res.path);
-      }
+      await openDocumentDialog();
     } catch (e) {
       alert(tr("dialog.openFailed") + String(e));
     } finally {
@@ -76,11 +78,10 @@
     showOpenMenu = false;
     if (!isTauri) return;
     try {
-      const content = await readTextFile(path);
-      openFileInTab(path, content);
-      pushRecent(path);
-    } catch {
-      alert(tr("dialog.fileMissing"));
+      const opened = await openDocumentFromPath(path);
+      if (opened) pushRecent(path);
+    } catch (e) {
+      alert(`${tr("dialog.fileMissing")}\n${String(e)}`);
     }
   }
 
@@ -88,6 +89,14 @@
     if (busy) return;
     busy = true;
     try {
+      if ($doc.formatKind === "pdf") {
+        await savePdfCompanionNote();
+        return;
+      }
+      if ($doc.readOnlySource) {
+        await convertTabToEditableMarkdown();
+        return;
+      }
       const saved = await saveFile($doc.path, $doc.content);
       if (saved) {
         markSaved(saved);
@@ -104,6 +113,10 @@
     if (busy) return;
     busy = true;
     try {
+      if ($doc.readOnlySource) {
+        await convertTabToEditableMarkdown();
+        return;
+      }
       const saved = await saveAsFile($doc.content);
       if (saved) {
         markSaved(saved);
@@ -361,9 +374,23 @@
       {#if $settings.sidebarVisible}☰{:else}▦{/if}
     </button>
     <div class="segmented">
-      <button class="seg {$mode === 'split' ? 'active' : ''}" on:click={() => setMode("split")} title={tr("toolbar.mode.split")}>{$t("toolbar.mode.split")}</button>
-      <button class="seg {$mode === 'read' ? 'active' : ''}" on:click={() => setMode("read")} title={tr("toolbar.mode.read")}>{$t("toolbar.mode.read")}</button>
-      <button class="seg {$mode === 'edit' ? 'active' : ''}" on:click={() => setMode("edit")} title={tr("toolbar.mode.edit")}>{$t("toolbar.mode.edit")}</button>
+      <button
+        class="seg {$mode === 'split' ? 'active' : ''}"
+        disabled={Boolean($doc.readOnlySource)}
+        on:click={() => setMode("split")}
+        title={$doc.readOnlySource ? "只读转换视图，点击顶部「转为 .md 编辑」后可编辑" : $doc.formatKind === "pdf" ? "左 PDF · 右伴读笔记" : tr("toolbar.mode.split")}
+      >{$t("toolbar.mode.split")}</button>
+      <button
+        class="seg {$mode === 'read' ? 'active' : ''}"
+        on:click={() => setMode("read")}
+        title={tr("toolbar.mode.read")}
+      >{$t("toolbar.mode.read")}</button>
+      <button
+        class="seg {$mode === 'edit' ? 'active' : ''}"
+        disabled={Boolean($doc.readOnlySource)}
+        on:click={() => setMode("edit")}
+        title={$doc.readOnlySource ? "只读转换视图，点击顶部「转为 .md 编辑」后可编辑" : tr("toolbar.mode.edit")}
+      >{$t("toolbar.mode.edit")}</button>
     </div>
     <div class="segmented font-zoom">
       <button

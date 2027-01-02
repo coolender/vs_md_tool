@@ -177,6 +177,7 @@ pub fn run() {
             commands::take_pending_file,
             commands::take_pending_intents,
             commands::read_text_file,
+            commands::read_binary_file,
             commands::read_image_data_url,
             commands::read_bundled_brand,
             commands::write_text_file,

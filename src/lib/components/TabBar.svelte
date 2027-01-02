@@ -1,8 +1,10 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { tabs, activeId, switchTab, closeTab, closeOthers, closeAll, openNew, openFileInTab, reopenLastClosedTab, hasClosedTabs } from "../stores/doc.ts";
+  import { tabs, activeId, switchTab, closeTab, closeOthers, closeAll, openNew, reopenLastClosedTab, hasClosedTabs } from "../stores/doc.ts";
   import { recentFiles } from "../stores/recent.ts";
-  import { isTauri, readTextFile } from "../tauri/fs.ts";
+  import { isTauri } from "../tauri/fs.ts";
+  import { openDocumentFromPath } from "../formats/loader.ts";
+  import { getFormatIcon } from "../formats/detector.ts";
   import { t, tr } from "../i18n/index.ts";
 
   let tabBarEl: HTMLElement;
@@ -24,11 +26,10 @@
     showRecent = false;
     if (!isTauri) return;
     try {
-      const content = await readTextFile(path);
-      openFileInTab(path, content);
-    } catch {
-      // 文件可能已移动/删除
-      alert(tr("dialog.fileMissing"));
+      await openDocumentFromPath(path);
+    } catch (e) {
+      // 文件可能已移动/删除或格式受保护
+      alert(`${tr("dialog.fileMissing")}\n${String(e)}`);
     }
   }
 
@@ -98,7 +99,7 @@
       on:contextmenu={(e) => onContextMenu(e, tab.id)}
       title={tab.path ?? tab.name}
     >
-      <span class="name">{tab.name}</span>
+      <span class="name">{#if tab.formatKind && tab.formatKind !== "markdown" && tab.path}{getFormatIcon(tab.path)}{" "}{/if}{tab.name}</span>
       <span class="dirty" class:show={tab.dirty}>●</span>
       <span
         class="close"

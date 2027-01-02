@@ -10,7 +10,7 @@
  *   提示用户重新加载；若内存脏（用户正在改），不自动覆盖，仅提示。
  */
 import { writable, get } from "svelte/store";
-import { tabs, activeId, getTab, reloadTabContent, markSaved } from "./doc.ts";
+import { tabs, activeId, getTab, reloadTabContent, markSaved, saveCompanionNoteForTab } from "./doc.ts";
 import { settings } from "./settings.ts";
 import { isTauri, saveFile, readTextFile } from "../tauri/fs.ts";
 import { pushRecent } from "./recent.ts";
@@ -82,6 +82,7 @@ async function pollOnce(initial = false) {
   const $tabs = get(tabs);
   for (const t of $tabs) {
     if (!t.path) continue;
+    if (t.formatKind && t.formatKind !== "markdown") continue;
     const mt = await getFileMtime(t.path);
     if (mt == null) continue;
     const prev = mtimeCache.get(t.path);
@@ -148,6 +149,22 @@ export function scheduleAutoSave(tabId: string) {
     if (!cur) return;
     // 保存前再确认仍是脏的（可能用户已手动保存）
     if (!cur.dirty) return;
+
+    // 只读转译源格式（电子书 / Word / CSV 等）严禁自动写回覆盖原文件
+    if (cur.readOnlySource) return;
+
+    // PDF 伴读笔记自动保存到 <pdfPath>.notes.md
+    if (cur.formatKind === "pdf") {
+      if (!cur.path) return;
+      try {
+        await saveCompanionNoteForTab(cur);
+        saveError.set(null);
+      } catch (e) {
+        saveError.set(tr("status.saveFailed") + String(e));
+      }
+      recordSave(tabId);
+      return;
+    }
 
     // 分支：已命名文件写回原路径；未命名标签写草稿
     if (cur.path) {

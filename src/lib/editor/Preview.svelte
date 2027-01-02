@@ -4,6 +4,7 @@
   import { renderTo, resetMermaidTheme } from "../markdown/render.ts";
   import { activeHeadingId, saveActiveHeading } from "../stores/outline.ts";
   import { doc, tabs, setContent, openFileInTab, switchTab, findTabByPath, samePath } from "../stores/doc.ts";
+  import { activeBooks, getSavedBookProgress, recordBookScroll, switchBookChapter } from "../formats/bookStore.ts";
   import { pushRecent } from "../stores/recent.ts";
   import { scheduleAutoSave } from "../stores/fileWatch.ts";
   import { recordNav } from "../stores/navHistory.ts";
@@ -76,7 +77,32 @@
       const maxScroll = scrollEl.scrollHeight - scrollEl.clientHeight;
       readProgress = maxScroll > 20 ? Math.min(1, Math.max(0, scrollEl.scrollTop / maxScroll)) : 0;
       showBackTop = scrollEl.scrollTop > 420;
+      if ($doc.formatKind === "ebook" && tabId) {
+        recordBookScroll(tabId, readProgress);
+      }
     });
+  }
+
+  $: activeBook = $activeBooks[tabId] ?? null;
+  let lastBookChapterKey = "";
+  let pendingBookScrollRatio: number | null = null;
+  $: if (activeBook) {
+    const key = `${activeBook.tabId}:${activeBook.chapterIndex}`;
+    if (key !== lastBookChapterKey) {
+      const isInitialOpen = !lastBookChapterKey.startsWith(`${activeBook.tabId}:`);
+      lastBookChapterKey = key;
+      if (isInitialOpen) {
+        const saved = getSavedBookProgress(activeBook.path);
+        if (saved && saved.chapterIndex === activeBook.chapterIndex && saved.scrollRatio > 0.02) {
+          pendingBookScrollRatio = saved.scrollRatio;
+        }
+      } else {
+        pendingBookScrollRatio = 0;
+      }
+    }
+  } else if (lastBookChapterKey) {
+    lastBookChapterKey = "";
+    pendingBookScrollRatio = null;
   }
 
   function decorateInlineCodeRefs(root: HTMLElement) {
@@ -204,8 +230,8 @@
     decorateInlineCodeRefs(container);
     syncClozeMarks($clozeMode.revealAll ? true : undefined);
 
-    // 仅阅读模式下由预览区监听标题滚动更新大纲高亮；编辑/分栏模式由编辑器主导，避免竞态覆盖
-    if (mode === "read") {
+    // 仅阅读模式下且非电子书分页视图时，由预览区监听标题滚动更新大纲高亮
+    if (mode === "read" && $doc.formatKind !== "ebook") {
       setupHeadingObserver();
     } else {
       io?.disconnect();
@@ -234,6 +260,15 @@
       pendingRestore = null;
       requestAnimationFrame(() => {
         void scrollToId(anchor);
+      });
+    } else if (pendingBookScrollRatio !== null && scrollEl) {
+      const ratio = pendingBookScrollRatio;
+      pendingBookScrollRatio = null;
+      pendingRestore = null;
+      requestAnimationFrame(() => {
+        if (!scrollEl) return;
+        const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+        scrollEl.scrollTop = Math.round(maxScroll * ratio);
       });
     } else if (pendingRestore != null && scrollEl) {
       const s = pendingRestore;
@@ -1009,6 +1044,28 @@
     </div>
   {/if}
   <div class="prose reading-col" bind:this={container}></div>
+  {#if activeBook && activeBook.book.chapters.length > 1}
+    <div class="ebook-chapter-nav" on:click|stopPropagation>
+      <button
+        type="button"
+        class="ebook-nav-btn"
+        disabled={activeBook.loading || activeBook.chapterIndex <= 0}
+        on:click={() => void switchBookChapter(tabId, activeBook.chapterIndex - 1)}
+      >← 上一章</button>
+      <span class="ebook-nav-meta">
+        第 {activeBook.chapterIndex + 1} / {activeBook.book.chapters.length} 章
+        {#if activeBook.book.chapters[activeBook.chapterIndex]}
+          · {activeBook.book.chapters[activeBook.chapterIndex].title}
+        {/if}
+      </span>
+      <button
+        type="button"
+        class="ebook-nav-btn"
+        disabled={activeBook.loading || activeBook.chapterIndex >= activeBook.book.chapters.length - 1}
+        on:click={() => void switchBookChapter(tabId, activeBook.chapterIndex + 1)}
+      >下一章 →</button>
+    </div>
+  {/if}
   {#if showBackTop}
     <button
       type="button"
@@ -1161,5 +1218,43 @@
     transform: translateY(-2px);
     border-color: var(--accent);
     color: var(--accent);
+  }
+  .ebook-chapter-nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    max-width: var(--reading-max-width);
+    margin: 1.5rem auto 3rem;
+    padding: 0.9rem clamp(1rem, 4vw, 3rem);
+    border-top: 1px solid var(--border-soft);
+  }
+  .ebook-nav-meta {
+    flex: 1;
+    min-width: 0;
+    text-align: center;
+    font-size: 12px;
+    color: var(--fg-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ebook-nav-btn {
+    padding: 6px 14px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-soft);
+    color: var(--fg);
+    font-size: 12.5px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .ebook-nav-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .ebook-nav-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
 </style>

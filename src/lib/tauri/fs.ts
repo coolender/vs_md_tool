@@ -6,6 +6,7 @@
  */
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { basename } from "../utils.ts";
+import { OPEN_ACCEPT_ATTR, OPEN_DOC_FILTERS } from "../formats/detector.ts";
 
 const MARKDOWN_FILTERS = [
   { name: "Markdown", extensions: ["md", "markdown", "mdx", "txt"] },
@@ -34,6 +35,41 @@ export interface OpenResult {
   path: string;
   name: string;
   content: string;
+}
+
+export interface OpenRawResult {
+  path: string;
+  name: string;
+  bytes?: Uint8Array;
+  text?: string;
+}
+
+/** 仅弹出打开对话框并返回选中的文件路径（桌面端）/ 原始字节（浏览器回退） */
+export async function pickDocumentForOpen(): Promise<OpenRawResult | null> {
+  if (isTauri) {
+    const path = await openDialog({
+      multiple: false,
+      filters: OPEN_DOC_FILTERS,
+    });
+    if (!path || Array.isArray(path)) return null;
+    return { path, name: basename(path) };
+  }
+  return openFileBrowserRaw();
+}
+
+/** 读取任意路径的原始二进制字节（桌面端走 Tauri ipc::Response 零 JSON 开销；移动端走 plugin-fs） */
+export async function readBinaryFile(path: string): Promise<Uint8Array> {
+  if (isTauri) {
+    if (isMobile) {
+      const fsMod = await import("@tauri-apps/plugin-fs");
+      const raw = await fsMod.readFile(path);
+      return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+    }
+    const res = await invoke<ArrayBuffer | Uint8Array>("read_binary_file", { path });
+    if (res instanceof Uint8Array) return res;
+    return new Uint8Array(res);
+  }
+  throw new Error("浏览器环境不支持读取本地二进制路径");
 }
 
 /** 调用 Rust 侧 invoke（懒加载，避免非 Tauri 环境报错） */
@@ -133,26 +169,50 @@ export async function saveAsFile(content: string): Promise<string | null> {
   return null;
 }
 
-/** 浏览器回退实现 */
-function openFileBrowser(): Promise<OpenResult | null> {
+/** 浏览器回退实现（二进制优先，支持电子书 / DOCX 等格式本地体验） */
+function openFileBrowserRaw(): Promise<OpenRawResult | null> {
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
-    input.accept = ".md,.markdown,.mdx,.txt,text/markdown";
+    input.accept = OPEN_ACCEPT_ATTR;
     input.onchange = () => {
       const file = input.files?.[0];
       if (!file) return resolve(null);
       const reader = new FileReader();
-      reader.onload = () =>
-        resolve({
-          path: file.name,
-          name: file.name,
-          content: String(reader.result ?? ""),
-        });
+      reader.onload = () => {
+        const buf = reader.result;
+        if (buf instanceof ArrayBuffer) {
+          resolve({
+            path: file.name,
+            name: file.name,
+            bytes: new Uint8Array(buf),
+          });
+        } else {
+          resolve({
+            path: file.name,
+            name: file.name,
+            text: String(buf ?? ""),
+          });
+        }
+      };
       reader.onerror = () => resolve(null);
-      reader.readAsText(file);
+      reader.readAsArrayBuffer(file);
     };
     input.click();
+  });
+}
+
+function openFileBrowser(): Promise<OpenResult | null> {
+  return openFileBrowserRaw().then((res) => {
+    if (!res) return null;
+    if (typeof res.text === "string") {
+      return { path: res.path, name: res.name, content: res.text };
+    }
+    return {
+      path: res.path,
+      name: res.name,
+      content: res.bytes ? new TextDecoder("utf-8").decode(res.bytes) : "",
+    };
   });
 }
 

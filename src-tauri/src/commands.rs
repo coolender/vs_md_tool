@@ -118,11 +118,14 @@ pub fn write_recent(app: AppHandle, state: State<AppState>, list: Vec<String>) -
 #[derive(serde::Serialize)]
 pub struct StartupFile {
     pub path: String,
-    pub content: String,
+    pub content: Option<String>,
 }
 
-/// 关联的扩展名
-const STARTUP_EXTS: [&str; 4] = ["md", "markdown", "mdx", "txt"];
+/// 关联/支持启动打开的扩展名（fileAssociations 仍仅默认关联 md/markdown/mdx）
+const STARTUP_EXTS: [&str; 16] = [
+    "md", "markdown", "mdx", "txt", "epub", "mobi", "azw3", "fb2", "ipynb", "csv", "tsv", "jsonl",
+    "docx", "html", "htm", "pdf",
+];
 
 /// 从命令行参数中解析出第一个真实存在且扩展名匹配的文件路径。
 /// `args` 应为完整 argv（含 argv[0] 程序路径），内部会 skip(1)。
@@ -163,7 +166,16 @@ pub fn startup_file() -> Option<StartupFile> {
     {
         let args: Vec<String> = std::env::args().collect();
         let path = parse_md_arg(&args)?;
-        let content = std::fs::read_to_string(&path).ok()?;
+        let ext = Path::new(&path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let content = if matches!(ext.as_str(), "md" | "markdown" | "mdx") {
+            std::fs::read_to_string(&path).ok()
+        } else {
+            None
+        };
         Some(StartupFile { path, content })
     }
 }
@@ -195,6 +207,29 @@ pub fn take_pending_intents(state: State<PendingIntents>) -> Vec<String> {
 #[tauri::command]
 pub fn read_text_file(path: String) -> Result<String, String> {
     fs::read_to_string(&path).map_err(|e| format!("读取失败: {e}"))
+}
+
+pub(crate) fn read_binary_file_bytes(path: &Path, max_bytes: Option<u64>) -> Result<Vec<u8>, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("无法读取文件信息: {e}"))?;
+    if !meta.is_file() {
+        return Err("目标路径不是有效文件".to_string());
+    }
+    let limit = max_bytes.unwrap_or(128 * 1024 * 1024);
+    if meta.len() > limit {
+        let mb = (limit as f64) / (1024.0 * 1024.0);
+        return Err(format!("文件超过大小上限（{mb:.0} MB），暂不支持直接载入"));
+    }
+    fs::read(path).map_err(|e| format!("读取文件失败: {e}"))
+}
+
+/// 读取任意路径的原始二进制文件，通过 tauri::ipc::Response 零 JSON 开销返回 ArrayBuffer。
+#[tauri::command]
+pub fn read_binary_file(
+    path: String,
+    max_bytes: Option<u64>,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = read_binary_file_bytes(Path::new(&path), max_bytes)?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// 纯 Rust RFC 4648 Base64 编码（零外部依赖）。
@@ -617,6 +652,54 @@ mod tests {
         let svg = tmp.join("bad.svg");
         fs::write(&svg, b"<svg></svg>").unwrap();
         assert!(read_image_data_url(svg.to_string_lossy().into_owned()).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parse_md_arg_accepts_ebooks_office_and_pdf() {
+        let tmp = std::env::temp_dir().join("vsmreader_parse_arg_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        for name in [
+            "book.epub",
+            "novel.mobi",
+            "kf8.azw3",
+            "report.docx",
+            "lab.ipynb",
+            "paper.pdf",
+            "data.csv",
+            "story.txt",
+        ] {
+            let p = tmp.join(name);
+            fs::write(&p, b"test").unwrap();
+            let args = vec!["vsmreader.exe".to_string(), p.to_string_lossy().into_owned()];
+            assert_eq!(parse_md_arg(&args), Some(p.to_string_lossy().into_owned()));
+        }
+
+        let unsupported = tmp.join("archive.bin");
+        fs::write(&unsupported, b"test").unwrap();
+        let args = vec![
+            "vsmreader.exe".to_string(),
+            unsupported.to_string_lossy().into_owned(),
+        ];
+        assert_eq!(parse_md_arg(&args), None);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn read_binary_file_bytes_enforces_limit_and_returns_raw_bytes() {
+        let tmp = std::env::temp_dir().join("vsmreader_bin_read_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let p = tmp.join("sample.bin");
+        fs::write(&p, b"\x00\x01\x02\xffBOOKMOBI").unwrap();
+        let got = read_binary_file_bytes(&p, Some(64)).unwrap();
+        assert_eq!(got, b"\x00\x01\x02\xffBOOKMOBI");
+        assert!(read_binary_file_bytes(&p, Some(4)).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { isTauri, isMobile, readTextFile } from "../tauri/fs.ts";
-  import { openFileInTab } from "../stores/doc.ts";
+  import { isTauri, isMobile } from "../tauri/fs.ts";
+  import { openDocumentFromPath } from "../formats/loader.ts";
+  import { getFormatIcon, isFileTreeDocPath } from "../formats/detector.ts";
   import { pushRecent } from "../stores/recent.ts";
   import { doc } from "../stores/doc.ts";
   import { isCodeFilePath, openCodePeek } from "../ai/codePeek.ts";
@@ -57,14 +58,12 @@
       await loadDir(joinPath(root, e.name));
     } else {
       const full = joinPath(root, e.name);
-      const isMd = /\.(md|markdown|mdx|txt)$/i.test(e.name);
-      if (isMd) {
+      if (isFileTreeDocPath(e.name)) {
         try {
-          const content = await readTextFile(full);
-          openFileInTab(full, content);
-          pushRecent(full);
-        } catch {
-          alert(tr("filetree.openFailed"));
+          const opened = await openDocumentFromPath(full);
+          if (opened) pushRecent(full);
+        } catch (err) {
+          alert(`${tr("filetree.openFailed")}\n${String(err)}`);
         }
         return;
       }
@@ -126,13 +125,13 @@
     {:else if entries.length === 0}
       <div class="empty">{$t("filetree.empty")}</div>
     {:else}
-      {#each entries.filter((e) => e.isDir || /\.(md|markdown|mdx|txt)$/i.test(e.name) || (showCodeFiles && isCodeFilePath(e.name))) as e}
+      {#each entries.filter((e) => e.isDir || isFileTreeDocPath(e.name) || (showCodeFiles && isCodeFilePath(e.name))) as e}
         <button
           class="entry {e.isDir ? 'dir' : 'file'}"
           on:click={() => openEntry(e)}
-          title={isCodeFilePath(e.name) ? `${e.name}（点击速览源码 / Diff / Blame）` : e.name}
+          title={!e.isDir && !isFileTreeDocPath(e.name) && isCodeFilePath(e.name) ? `${e.name}（点击速览源码 / Diff / Blame）` : e.name}
         >
-          <span class="icon">{e.isDir ? "📁" : /\.(md|markdown|mdx)$/i.test(e.name) ? "📝" : isCodeFilePath(e.name) ? "🧩" : "📄"}</span>
+          <span class="icon">{e.isDir ? "📁" : isFileTreeDocPath(e.name) ? getFormatIcon(e.name) : isCodeFilePath(e.name) ? "🧩" : "📄"}</span>
           <span class="name">{e.name}</span>
         </button>
       {/each}

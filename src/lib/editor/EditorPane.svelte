@@ -2,9 +2,12 @@
   import { onMount, onDestroy } from "svelte";
   import Editor from "./Editor.svelte";
   import Preview from "./Preview.svelte";
+  import FormatBanner from "../components/FormatBanner.svelte";
   import { syncScroll } from "./scrollSync.ts";
   import { mode, saveTabMode, getTabMode } from "../stores/mode.ts";
   import { doc, setContent, activeId } from "../stores/doc.ts";
+  import { activeBooks, switchBookChapter } from "../formats/bookStore.ts";
+  import { isTauri } from "../tauri/fs.ts";
   import { extractOutline } from "../markdown/parser.ts";
   import {
     outline,
@@ -60,6 +63,46 @@
   let lastDocPath = $doc.path;
   let lastOutlineContent = "";
   let outlineTimer: ReturnType<typeof setTimeout> | null = null;
+  let pdfAssetUrl = "";
+  let lastPdfPath = "";
+  let lastBookKey = "";
+
+  $: activeBookState = $activeBooks[$activeId] ?? null;
+  $: isPdfTab = $doc.formatKind === "pdf";
+  $: isEbookTab = $doc.formatKind === "ebook" && Boolean(activeBookState);
+
+  $: if (isPdfTab && $doc.path && isTauri && $doc.path !== lastPdfPath) {
+    lastPdfPath = $doc.path;
+    const p = $doc.path;
+    void import("@tauri-apps/api/core").then(({ convertFileSrc }) => {
+      if ($doc.path === p) pdfAssetUrl = convertFileSrc(p);
+    });
+  } else if (!isPdfTab && pdfAssetUrl) {
+    lastPdfPath = "";
+    pdfAssetUrl = "";
+  }
+
+  // 电子书标签：左侧大纲自动切换为全书章节目录
+  $: if (isEbookTab && activeBookState) {
+    const key = `${activeBookState.tabId}:${activeBookState.book.title}:${activeBookState.book.chapters.length}`;
+    if (key !== lastBookKey) {
+      lastBookKey = key;
+      outline.set(
+        activeBookState.book.chapters.map((ch, idx) => ({
+          level: ch.level || 1,
+          text: ch.title,
+          id: ch.id,
+          line: idx,
+        })),
+      );
+    }
+    const chId = activeBookState.book.chapters[activeBookState.chapterIndex]?.id ?? null;
+    if (chId && $activeHeadingId !== chId) {
+      activeHeadingId.set(chId);
+    }
+  } else if (lastBookKey) {
+    lastBookKey = "";
+  }
 
   function syncOutlineNow(content: string): OutlineItem[] {
     if (outlineTimer) {
@@ -67,12 +110,24 @@
       outlineTimer = null;
     }
     lastOutlineContent = content;
+    const bk = get(activeBooks)[get(activeId)];
+    if (bk) {
+      const items = bk.book.chapters.map((ch, idx) => ({
+        level: ch.level || 1,
+        text: ch.title,
+        id: ch.id,
+        line: idx,
+      }));
+      outline.set(items);
+      return items;
+    }
     const items = extractOutline(content);
     outline.set(items);
     return items;
   }
 
   function scheduleOutlineSync(content: string) {
+    if (get(activeBooks)[get(activeId)]) return;
     if (outlineTimer) clearTimeout(outlineTimer);
     outlineTimer = setTimeout(() => {
       outlineTimer = null;
@@ -90,6 +145,16 @@
    *  - read：预览滚动到锚点元素
    */
   export async function scrollToId(id: string) {
+    const bk = get(activeBooks)[$activeId];
+    if (bk && id.startsWith("ebook-ch-")) {
+      const idx = Number(id.slice("ebook-ch-".length));
+      if (Number.isInteger(idx)) {
+        await switchBookChapter($activeId, idx);
+        activeHeadingId.set(id);
+        previewEl?.querySelector(".preview-scroll")?.scrollTo({ top: 0 });
+      }
+      return;
+    }
     recordNav({ tabId: $activeId, path: $doc.path, headingId: get(activeHeadingId) });
     activeHeadingId.set(id);
     saveActiveHeading($activeId, id);
@@ -161,13 +226,13 @@
     editorComponent?.redo?.();
   }
 
-  // 滚动同步：编辑器滚动 -> 预览滚动（仅分栏模式）
+  // 滚动同步：编辑器滚动 -> 预览滚动（仅非 PDF 分栏模式）
   function setupSync() {
     if (detachSync) {
       detachSync();
       detachSync = null;
     }
-    if ($mode !== "split") return;
+    if ($mode !== "split" || isPdfTab) return;
     const cmScroller = editorEl.querySelector(".cm-scroller") as HTMLElement | null;
     const scrollTarget = previewEl.querySelector(".preview-scroll") as HTMLElement | null;
     const contentEl = previewComponent?.getContainer?.() ?? null;
@@ -213,7 +278,9 @@
 
   // 同标签内内容变化（输入或就地打开文件替换空白页）→ 更新大纲
   $: if ($activeId === lastActiveId && $doc.content !== lastOutlineContent) {
-    if ($doc.path !== lastDocPath) {
+    if (isEbookTab) {
+      lastOutlineContent = $doc.content;
+    } else if ($doc.path !== lastDocPath) {
       lastDocPath = $doc.path;
       syncOutlineNow($doc.content);
     } else {
@@ -238,35 +305,80 @@
   });
 </script>
 
-<div
-  class="pane"
-  class:dragging={resizingSplit}
-  data-mode={$mode}
-  bind:this={paneEl}
-  style={$mode === "split" ? `grid-template-columns: ${splitRatio}% 6px 1fr;` : undefined}
->
-  <div class="pane-col editor-col" bind:this={editorEl}>
-    <Editor value={$doc.content} tabId={$activeId} onInput={handleInput} bind:this={editorComponent} />
-  </div>
-  <!-- svelte-ignore a11y-no-static-element-interactions -->
+<div class="pane-wrap">
+  <FormatBanner />
   <div
-    class="split-resizer"
-    class:active={$mode === "split"}
-    title="左右拖动调整分栏比例（双击均分）"
-    on:pointerdown={startSplitResize}
-    on:dblclick={resetSplitRatio}
-  ></div>
-  <div class="pane-col preview-col" bind:this={previewEl}>
-    <Preview source={$doc.content} mode={$mode} tabId={$activeId} bind:this={previewComponent} />
+    class="pane"
+    class:dragging={resizingSplit}
+    class:pdf-mode={isPdfTab}
+    data-mode={$mode}
+    bind:this={paneEl}
+    style={$mode === "split" ? `grid-template-columns: ${splitRatio}% 6px 1fr;` : undefined}
+  >
+    <div class="pane-col editor-col" bind:this={editorEl}>
+      {#if isPdfTab && $mode === "split"}
+        {#if pdfAssetUrl}
+          <iframe class="pdf-native-frame" src={pdfAssetUrl} title="PDF 伴读预览"></iframe>
+        {:else}
+          <div class="pdf-fallback">请在桌面版 VsMReader 中打开本地 PDF 进行原生阅读与伴读笔记。</div>
+        {/if}
+      {:else}
+        <Editor value={$doc.content} tabId={$activeId} onInput={handleInput} bind:this={editorComponent} />
+      {/if}
+    </div>
+    <!-- svelte-ignore a11y-no-static-element-interactions -->
+    <div
+      class="split-resizer"
+      class:active={$mode === "split"}
+      title="左右拖动调整分栏比例（双击均分）"
+      on:pointerdown={startSplitResize}
+      on:dblclick={resetSplitRatio}
+    ></div>
+    <div class="pane-col preview-col" bind:this={previewEl}>
+      {#if isPdfTab && $mode === "read"}
+        {#if pdfAssetUrl}
+          <iframe class="pdf-native-frame" src={pdfAssetUrl} title="PDF 原生预览"></iframe>
+        {:else}
+          <div class="pdf-fallback">请在桌面版 VsMReader 中打开本地 PDF 进行原生阅读。</div>
+        {/if}
+      {:else if isPdfTab && $mode === "split"}
+        <Editor value={$doc.content} tabId={$activeId} onInput={handleInput} bind:this={editorComponent} />
+      {:else}
+        <Preview source={$doc.content} mode={$mode} tabId={$activeId} bind:this={previewComponent} />
+      {/if}
+    </div>
   </div>
 </div>
 
 <style>
+  .pane-wrap {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+  }
   .pane {
     display: grid;
+    flex: 1;
     height: 100%;
     min-height: 0;
     transition: grid-template-columns 0.18s ease;
+  }
+  .pdf-native-frame {
+    width: 100%;
+    height: 100%;
+    border: none;
+    background: var(--bg-soft);
+  }
+  .pdf-fallback {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    padding: 2rem;
+    color: var(--fg-muted);
+    font-size: 13px;
+    text-align: center;
   }
   .pane.dragging {
     transition: none;

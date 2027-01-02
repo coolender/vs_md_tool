@@ -6,6 +6,8 @@ import { get } from "svelte/store";
 import { tabs, activeId, openFileInTab, samePath } from "./doc.ts";
 import { mode, getTabMode, saveTabMode, type Mode } from "./mode.ts";
 import { isTauri, isMobile, readTextFile } from "../tauri/fs.ts";
+import { openDocumentFromPath } from "../formats/loader.ts";
+import { isMarkdownPath } from "../formats/detector.ts";
 
 export interface SessionData {
   paths: string[];
@@ -110,8 +112,10 @@ export async function restoreSavedSession(): Promise<void> {
   let activeTabId: string | null = null;
   for (const p of data.paths) {
     try {
-      const content = await readTextFile(p);
-      const id = openFileInTab(p, content);
+      const id = isMarkdownPath(p)
+        ? openFileInTab(p, await readTextFile(p))
+        : await openDocumentFromPath(p);
+      if (!id) continue;
       const savedMode = data.modes?.[p];
       if (savedMode === "split" || savedMode === "read" || savedMode === "edit") {
         saveTabMode(id, savedMode);

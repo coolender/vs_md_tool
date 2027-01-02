@@ -6,9 +6,10 @@ import { clearActiveHeading } from "./outline.ts";
 import { pruneNavTab } from "./navHistory.ts";
 import { cancelAutoSave, recordSave } from "./fileWatch.ts";
 import { deleteDraft, type Draft } from "./drafts.ts";
-import { readTextFile, saveFile, isTauri } from "../tauri/fs.ts";
+import { readTextFile, saveFile, isTauri, isMobile } from "../tauri/fs.ts";
 import { pushRecent } from "./recent.ts";
 import { requestUnsavedConfirm } from "./closeConfirm.ts";
+import { isMarkdownPath, type DocFormatKind } from "../formats/detector.ts";
 
 /**
  * 多标签文档模型。每个标签独立持有 path / content / dirty，
@@ -18,18 +19,55 @@ import { requestUnsavedConfirm } from "./closeConfirm.ts";
  * 旧代码（Editor/Preview/Toolbar 读 $doc、调用 setContent/markSaved）无需改动。
  */
 
+export interface TabMeta {
+  formatKind?: DocFormatKind;
+  formatBadge?: string;
+  readOnlySource?: boolean;
+  companionNotePath?: string | null;
+}
+
 export interface Tab {
   id: string;
   path: string | null; // 绝对路径；null 表示未保存的新文档
   name: string; // 标签显示名
   content: string;
   dirty: boolean;
+  formatKind?: DocFormatKind;
+  formatBadge?: string;
+  readOnlySource?: boolean;
+  companionNotePath?: string | null;
 }
 
 export interface DocState {
   path: string | null;
   content: string;
   dirty: boolean;
+  formatKind?: DocFormatKind;
+  formatBadge?: string;
+  readOnlySource?: boolean;
+  companionNotePath?: string | null;
+}
+
+type TabDisposeListener = (tabId: string) => void;
+const tabDisposeListeners: TabDisposeListener[] = [];
+
+/** 注册标签销毁回调（供电子书释放 Blob URL 等资源） */
+export function onTabDisposed(cb: TabDisposeListener): () => void {
+  tabDisposeListeners.push(cb);
+  return () => {
+    const idx = tabDisposeListeners.indexOf(cb);
+    if (idx >= 0) tabDisposeListeners.splice(idx, 1);
+  };
+}
+
+function emitTabDisposed(id: string) {
+  for (const cb of tabDisposeListeners) {
+    try {
+      cb(id);
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 let _seq = 0;
@@ -99,21 +137,25 @@ export const doc = derived<typeof activeTab, DocState>(activeTab, ($t) => ({
   path: $t.path,
   content: $t.content,
   dirty: $t.dirty,
+  formatKind: $t.formatKind,
+  formatBadge: $t.formatBadge,
+  readOnlySource: $t.readOnlySource,
+  companionNotePath: $t.companionNotePath,
 }));
 
 /** 更新活动标签内容（编辑器输入时调用） */
 export function setContent(content: string) {
   const id = get(activeId);
   tabs.update((list) =>
-    list.map((t) =>
-      t.id === id
-        ? { ...t, content, dirty: t.content !== content ? true : t.dirty }
-        : t,
-    ),
+    list.map((t) => {
+      if (t.id !== id) return t;
+      if (t.readOnlySource) return t;
+      return { ...t, content, dirty: t.content !== content ? true : t.dirty };
+    }),
   );
 }
 
-/** 标记指定（默认活动）标签已保存到 path */
+/** 标记指定（默认活动）标签已保存（PDF 伴读笔记不覆盖原 PDF 路径） */
 export function markSaved(path: string, tabId?: string) {
   const id = tabId ?? get(activeId);
   const name = path.split(/[\\/]/).pop() ?? path;
@@ -124,19 +166,58 @@ export function markSaved(path: string, tabId?: string) {
     void deleteDraft(tab.id);
   }
   tabs.update((ls) =>
-    ls.map((t) =>
-      t.id === id ? { ...t, path, name, dirty: false } : t,
-    ),
+    ls.map((t) => {
+      if (t.id !== id) return t;
+      if (t.formatKind === "pdf") {
+        return { ...t, companionNotePath: path, dirty: false };
+      }
+      return {
+        ...t,
+        path,
+        name,
+        dirty: false,
+        formatKind: "markdown",
+        formatBadge: undefined,
+        readOnlySource: false,
+        companionNotePath: null,
+      };
+    }),
   );
   // 记录保存时刻，使自动保存计时以此次手动保存为起点
   recordSave(id);
 }
 
-/** 保存一组未保存标签（未命名标签在桌面端会弹出另存为对话框）。
+/** 写入 PDF 伴读笔记到 <pdfPath>.notes.md（桌面端直接写盘，浏览器回退下载） */
+export async function saveCompanionNoteForTab(tab: Tab): Promise<string | null> {
+  if (!tab.path) return null;
+  const target = tab.companionNotePath || `${tab.path}.notes.md`;
+  if (isTauri) {
+    if (isMobile) {
+      const saved = await saveFile(tab.companionNotePath ?? null, tab.content);
+      if (saved) markSaved(saved, tab.id);
+      return saved;
+    }
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke<string>("write_text_file", { path: target, content: tab.content });
+    markSaved(target, tab.id);
+    return target;
+  }
+  const saved = await saveFile(target, tab.content);
+  markSaved(target, tab.id);
+  return saved ?? target;
+}
+
+/** 保存一组未保存标签（未命名标签在桌面端会弹出另存为对话框；严禁覆盖只读源格式）。
  *  返回 true 表示全部保存成功，false 表示用户取消或保存失败。 */
 export async function saveDirtyTabs(dirty: Tab[]): Promise<boolean> {
   for (const t of dirty) {
+    if (t.readOnlySource) continue;
     try {
+      if (t.formatKind === "pdf") {
+        const savedNote = await saveCompanionNoteForTab(t);
+        if (isTauri && !savedNote) return false;
+        continue;
+      }
       const saved = await saveFile(t.path, t.content);
       if (isTauri && !saved) {
         return false;
@@ -176,12 +257,28 @@ export function openNew() {
   activeId.set(t.id);
 }
 
+/** 以预设内容新建未保存的可编辑 Markdown 标签（用于「转为 .md 编辑」） */
+export function openNewWithContent(name: string, content: string): string {
+  const t: Tab = {
+    id: nextId(),
+    path: null,
+    name: name.endsWith(".md") ? name : `${name}.md`,
+    content,
+    dirty: true,
+    formatKind: "markdown",
+    readOnlySource: false,
+  };
+  tabs.update((list) => [...list, t]);
+  activeId.set(t.id);
+  return t.id;
+}
+
 /**
  * 打开（或聚焦）一个文件。若该路径已在某标签中打开，则切到该标签而不新建；
  * 否则若当前活动标签是空白的未命名文档，就地替换它（避免一堆"未命名"标签）；
  * 再否则新建标签。
  */
-export function openFileInTab(path: string, content: string) {
+export function openFileInTab(path: string, content: string, meta?: TabMeta) {
   const list = get(tabs);
   // 已打开同路径 → 聚焦
   const exist = list.find((t) => t.path && samePath(t.path, path));
@@ -192,19 +289,26 @@ export function openFileInTab(path: string, content: string) {
   const name = path.split(/[\\/]/).pop() ?? path;
   const id = get(activeId);
   const active = list.find((t) => t.id === id);
+  const nextMeta: TabMeta = {
+    formatKind: meta?.formatKind ?? "markdown",
+    formatBadge: meta?.formatBadge,
+    readOnlySource: meta?.readOnlySource ?? false,
+    companionNotePath: meta?.companionNotePath ?? null,
+  };
   // 活动标签是空白未命名 → 就地替换
   if (active && active.path === null && !active.dirty && isEmptyContent(active.content)) {
     // 就地替换前清理旧草稿（若有）
     void deleteDraft(active.id);
+    emitTabDisposed(active.id);
     tabs.update((ls) =>
       ls.map((t) =>
-        t.id === id ? { ...t, path, name, content, dirty: false } : t,
+        t.id === id ? { ...t, path, name, content, dirty: false, ...nextMeta } : t,
       ),
     );
     return id;
   }
   // 否则新建标签
-  const t: Tab = { id: nextId(), path, name, content, dirty: false };
+  const t: Tab = { id: nextId(), path, name, content, dirty: false, ...nextMeta };
   tabs.update((ls) => [...ls, t]);
   activeId.set(t.id);
   return t.id;
@@ -243,6 +347,7 @@ export async function closeTab(id: string): Promise<boolean> {
   pruneNavTab(id);
   cancelAutoSave(id);
   void deleteDraft(id);
+  emitTabDisposed(id);
   const next = list.filter((t) => t.id !== id);
   if (next.length === 0) {
     // 至少保留一个空白标签
@@ -288,6 +393,7 @@ export async function closeOthers(id: string): Promise<void> {
     pruneNavTab(t.id);
     cancelAutoSave(t.id);
     void deleteDraft(t.id);
+    emitTabDisposed(t.id);
   }
   tabs.set([keep]);
   activeId.set(keep.id);
@@ -318,6 +424,7 @@ export async function closeAll(): Promise<void> {
     pruneNavTab(t.id);
     cancelAutoSave(t.id);
     void deleteDraft(t.id);
+    emitTabDisposed(t.id);
   }
   const blank = createUntitled();
   tabs.set([blank]);
@@ -351,6 +458,12 @@ export async function reopenLastClosedTab(): Promise<boolean> {
   if (!entry) return false;
 
   if (entry.path) {
+    if (!isMarkdownPath(entry.path) && isTauri) {
+      const { openDocumentFromPath } = await import("../formats/loader.ts");
+      const openedId = await openDocumentFromPath(entry.path);
+      if (openedId && entry.mode) saveTabMode(openedId, entry.mode);
+      if (openedId) return true;
+    }
     let content = entry.content;
     try {
       content = await readTextFile(entry.path);

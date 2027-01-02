@@ -27,7 +27,14 @@
   import { theme } from "./lib/theme/theme.ts";
   import { ensureHighlighter } from "./lib/markdown/parser.ts";
   import { resetMermaidTheme } from "./lib/markdown/render.ts";
-  import { openFile, saveFile, isTauri, isMobile } from "./lib/tauri/fs.ts";
+  import { saveFile, isTauri, isMobile } from "./lib/tauri/fs.ts";
+  import {
+    openDocumentDialog,
+    openDocumentFromPath,
+    convertTabToEditableMarkdown,
+    savePdfCompanionNote,
+  } from "./lib/formats/loader.ts";
+  import { isSupportedDocPath } from "./lib/formats/detector.ts";
   import { pushRecent } from "./lib/stores/recent.ts";
   import { loadSettings, updateSettings, settings } from "./lib/stores/settings.ts";
   import { loadThemePrefs, stepFontSize, resetFontSize } from "./lib/stores/themePrefs.ts";
@@ -434,7 +441,8 @@
           }
           break;
         case "\\":
-          // Ctrl+\ 分栏↔编辑；Ctrl+Shift+\ 分栏↔阅读
+          // Ctrl+\ 分栏↔编辑；Ctrl+Shift+\ 分栏↔阅读（只读源视图禁止切到编辑态）
+          if (get(doc).readOnlySource) break;
           if (e.shiftKey) {
             e.preventDefault();
             mode.update((m) => (m === "split" ? "read" : "split"));
@@ -488,9 +496,7 @@
         switchTab(targetTab.id);
       } else if (entry.path && isTauri) {
         try {
-          const { readTextFile } = await import("./lib/tauri/fs.ts");
-          const content = await readTextFile(entry.path);
-          openFileInTab(entry.path, content);
+          await openDocumentFromPath(entry.path);
         } catch {
           return;
         }
@@ -519,18 +525,16 @@
     if (!isTauri || isMobile) return;
     try {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
-      const { readTextFile } = await import("./lib/tauri/fs.ts");
       await getCurrentWindow().onDragDropEvent(async (event) => {
         if (event.payload.type !== "drop") return;
         const paths = event.payload.paths ?? [];
         for (const p of paths) {
-          if (/\.(md|markdown|mdx|txt)$/i.test(p)) {
+          if (isSupportedDocPath(p)) {
             try {
-              const content = await readTextFile(p);
-              openFileInTab(p, content);
-              pushRecent(p);
-            } catch {
-              /* 忽略无法读取的文件 */
+              const opened = await openDocumentFromPath(p);
+              if (opened) pushRecent(p);
+            } catch (err) {
+              alert(`${tr("dialog.openFailed")}${String(err)}`);
             }
           } else if (
             /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i.test(p) &&
@@ -588,11 +592,7 @@
 
   async function handleOpen() {
     try {
-      const res = await openFile();
-      if (res) {
-        openFileInTab(res.path, res.content);
-        pushRecent(res.path);
-      }
+      await openDocumentDialog();
     } catch (e) {
       alert(tr("dialog.openFailed") + String(e));
     }
@@ -600,6 +600,14 @@
 
   async function handleSave() {
     try {
+      if ($doc.formatKind === "pdf") {
+        await savePdfCompanionNote();
+        return;
+      }
+      if ($doc.readOnlySource) {
+        await convertTabToEditableMarkdown();
+        return;
+      }
       const saved = await saveFile($doc.path, $doc.content);
       if (saved) {
         markSaved(saved);
@@ -615,6 +623,10 @@
 
   async function handleSaveAs() {
     try {
+      if ($doc.readOnlySource) {
+        await convertTabToEditableMarkdown();
+        return;
+      }
       const { saveAsFile } = await import("./lib/tauri/fs.ts");
       const saved = await saveAsFile($doc.content);
       if (saved) {
@@ -675,15 +687,15 @@
     if (!isTauri) return;
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const res = await invoke<{ path: string; content: string } | null>(
+      const res = await invoke<{ path: string; content: string | null } | null>(
         "startup_file",
       );
       if (res) {
-        openFileInTab(res.path, res.content);
-        pushRecent(res.path);
+        const opened = await openDocumentFromPath(res.path, res.content);
+        if (opened) pushRecent(res.path);
       }
-    } catch {
-      /* ignore */
+    } catch (e) {
+      alert(tr("dialog.openFailed") + String(e));
     }
   }
 
@@ -714,16 +726,14 @@
     if (!isTauri || isMobile) return;
     try {
       const { listen } = await import("@tauri-apps/api/event");
-      const { readTextFile } = await import("./lib/tauri/fs.ts");
       await listen<string>("open-file-request", async (ev) => {
         const path = ev.payload;
         if (!path) return;
         try {
-          const content = await readTextFile(path);
-          openFileInTab(path, content);
-          pushRecent(path);
-        } catch {
-          /* 文件可能已移动/删除 */
+          const opened = await openDocumentFromPath(path);
+          if (opened) pushRecent(path);
+        } catch (e) {
+          alert(tr("dialog.openFailed") + String(e));
         }
       });
     } catch {
@@ -748,22 +758,19 @@
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       const { listen } = await import("@tauri-apps/api/event");
-      const { readTextFile } = await import("./lib/tauri/fs.ts");
 
       const openUrl = async (rawUrl: string) => {
         const url = rawUrl.trim();
         if (!url) return;
-        // 仅处理 markdown 相关来源：content/file URI 或 .md/.markdown/.mdx/.txt
         const lower = url.toLowerCase();
-        const isMd =
+        const isAllowed =
           lower.startsWith("content://") ||
           lower.startsWith("file://") ||
-          /\.(md|markdown|mdx|txt)(\?|$)/.test(lower);
-        if (!isMd) return;
+          isSupportedDocPath(lower);
+        if (!isAllowed) return;
         try {
-          const content = await readTextFile(url);
-          openFileInTab(url, content);
-          pushRecent(url);
+          const opened = await openDocumentFromPath(url);
+          if (opened) pushRecent(url);
         } catch (e) {
           console.error("打开 intent 文件失败:", url, e);
         }
@@ -807,10 +814,8 @@
       switchTab(existing.id);
     } else if (isTauri) {
       try {
-        const { readTextFile } = await import("./lib/tauri/fs.ts");
-        const content = await readTextFile(path);
-        openFileInTab(path, content);
-        pushRecent(path);
+        const opened = await openDocumentFromPath(path);
+        if (opened) pushRecent(path);
       } catch {
         return;
       }
