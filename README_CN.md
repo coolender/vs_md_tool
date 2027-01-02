@@ -8,12 +8,13 @@
 打开即读、随手即写、防丢不卡，需要时一键唤醒懂你文档与代码库的 AI 副驾驶。
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey)](https://github.com/coolender/vs_md_tool/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS-lightgrey)](https://github.com/coolender/vs_md_tool/releases)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2%20%2B%20Svelte%205-orange)](https://tauri.app/)
 [![Portable Size](https://img.shields.io/badge/Windows%20Portable-~7.8%20MB-brightgreen)](https://gitee.com/coolender/vs_md_tool/releases)
 [![Privacy](https://img.shields.io/badge/AI-默认静默%20%7C%20零联网-success)](docs/AI_GUIDE_CN.md)
+[![GitHub Downloads](https://img.shields.io/github/downloads/coolender/vs_md_tool/total)](https://github.com/coolender/vs_md_tool/releases)
 
-**简体中文** | [English](README.md) · [⬇️ Gitee 国内高速下载](https://gitee.com/coolender/vs_md_tool/releases) · [⬇️ GitHub Releases](https://github.com/coolender/vs_md_tool/releases) · [📚 完整功能手册](docs/USER_MANUAL_CN.md) · [▶️ 90s 视频教程](docs/media/vsmreader-quickstart.mp4) · [🤖 AI 助手指南](docs/AI_GUIDE_CN.md)
+**简体中文** | [English](README.md) · [⬇️ Gitee 国内高速下载](https://gitee.com/coolender/vs_md_tool/releases) · [⬇️ GitHub Releases](https://github.com/coolender/vs_md_tool/releases) · [📱 移动端构建指南](docs/MOBILE_BUILD_GUIDE_CN.md) · [📚 完整功能手册](docs/USER_MANUAL_CN.md) · [▶️ 90s 视频教程](docs/media/vsmreader-quickstart.mp4) · [🤖 AI 助手指南](docs/AI_GUIDE_CN.md)
 
 </div>
 
@@ -29,9 +30,12 @@
 | `VsMReader_*_x64-setup.exe` | Windows | NSIS 安装包，双击向导安装（无需管理员权限） |
 | `VsMReader_*_aarch64.dmg` | macOS · Apple Silicon (M1/M2/M3/M4) | 拖入 Applications 即可使用 |
 | `VsMReader_*_x64.dmg` | macOS · Intel | 拖入 Applications 即可使用 |
+| `vsmreader_android_arm64.apk` | Android (ARM64) | 手机端直装包（约 12.3 MB，下载 zip 约 7.6 MB），含本地书架、扫码传书与锁屏原生听书 |
+| `vsmreader_ios_arm64*.ipa` | iOS (ARM64) | 约 6.5 MB，签名版或 AltStore / SideStore / Sideloadly 侧载包（含锁屏原生听书） |
 
 - **国内用户推荐**：[Gitee Releases](https://gitee.com/coolender/vs_md_tool/releases)
 - **海外 / macOS 用户推荐**：[GitHub Releases](https://github.com/coolender/vs_md_tool/releases)
+- **移动端尝鲜构建**：正式发版（推送 `v*` 标签）后全平台安装包会自动汇总至 Releases；在正式发版前，可登录 GitHub 前往 [Actions 工作流页](https://github.com/coolender/vs_md_tool/actions)（`Build Android APK` / `Build iOS IPA`）下载最新成功运行的 **Artifacts** 压缩包并解压安装。
 
 > 💡 **U 盘便携模式**：在 Windows 绿色版 `vsmreader.exe` 同级目录新建一个空的 `portable.txt`，设置、书签、草稿与 AI 缓存全部自动保存在 exe 旁的 `data/` 文件夹，随身带走不留痕迹。
 
@@ -71,10 +75,11 @@
 
 | 对比维度 | **VsMReader** | 常见 Electron Markdown 工具 | 普通文本编辑器 / 纯阅读器 |
 |---|---|---|---|
-| **体积与启动速度** | **~7.8 MB 原生桌面程序**，毫秒启动 | 通常 150 MB~400 MB，启动慢、占内存 | 轻但排版/编辑能力弱 |
-| **隐私与联网策略** | **本地优先 · 默认零联网**（未启用 AI 不加载组件） | 常内置云同步/遥测 | 离线但缺知识库与导出 |
-| **阅读与富标签渲染** | Shiki / KaTeX / Mermaid / **多行 `<svg>` 矢量图** / 折叠 Callout / `:::容器` / `<think>` / 脚注 / 安全 HTML | 需装插件或部分语法不兼容 | 渲染简陋 |
-| **防丢失保护** | 每标签独立撤销栈 + 节流自动保存 + 崩溃草稿恢复 + 原子写盘 + **三选一未保存关闭确认** | 视软件而定 | 误关易丢内容 |
+| **体积与启动速度** | **~7.8 MB 原生桌面 / ~12.3 MB Android / ~6.5 MB iOS**，毫秒启动 | 通常 150 MB~400 MB，启动慢、占内存 | 轻但排版/编辑能力弱 |
+| **隐私与联网策略** | **本地优先 · 默认零联网**（未启用 AI / 语音不加载组件） | 常内置云同步/遥测 | 离线但缺知识库与导出 |
+| **阅读、电子书与富标签** | **16 种格式解析（EPUB/MOBI/AZW3/FB2/TXT/PDF/DOCX/HTML/IPYNB/CSV/JSONL）** + Shiki / KaTeX / Mermaid / **多行 `<svg>`** / Callout / `<think>` / 脚注 | 需装插件或仅限 Markdown | 渲染简陋 |
+| **听书与移动端体验** | **全局悬浮听书 + 原生锁屏后台 TTS**（Android `MediaSession` / iOS `MPNowPlayingInfoCenter`）+ 拇指导航壳 + **扫码秒传 & WebDAV 同步** | 依赖浏览器前台，息屏断流 | 无听书与移动端 |
+| **防丢失保护** | 每标签独立撤销栈 + 节流自动保存 + 崩溃草稿恢复 + 原子写盘 + **三选一未保存关闭确认** + **分级无损文件关联** | 视软件而定 | 误关易丢内容 |
 | **代码 + 文档联动** | 目录树（含代码速览）、大纲、`[[双链]]` 反链、Rust 原生全文/代码检索、**Git 侧栏与 Diff 工作台（历史/跨版本/远端分支/Blame/AI 打包）**、**类 PyCharm Code Peek 源码与 Compare with Local 并排 Diff** | 一般不支持原生 Git 历史对比 | 无双链与源码直览 |
 | **AI 副驾驶体验** | **场景化工作台（19 项技能按需懒加载）** + 结构化 Diff 改文档 + **只读代码深潜 Agent** + **AI 代码走查 `/review`** + **Git 区间同步 `/git`** + **爆款变现 `/viral`** + **全人群辅导 `/tutor`** + **路演幻灯 `/slides`** + **跨文档脱敏综合 `/synth`** | 多为单一聊天框或强绑定订阅 | 无 |
 
@@ -87,6 +92,17 @@
 - **随手缩放字号**：工具栏 `− / 字号 / +` 按钮、**`Ctrl+鼠标滚轮`**、`Ctrl++` / `Ctrl+-` / `Ctrl+0`，屏幕中央带实时字号 HUD 提示。
 - **丰富的富标签可视化**：完整支持 Shiki 代码高亮（20+ 语言）、KaTeX 数学公式、Mermaid 流程图、**安全白名单 HTML 标签**（`<kbd>` / `<mark>` / `<details>` / `<sub>` / `<sup>` / HTML 表格等）、**自定义容器**（`:::tip` / `:::warning` / `:::details`）、**Obsidian 可折叠 Callout**（`> [!tip]-`）、**AI 推理 `<think>` 折叠块**、脚注 `[^1]` 与**内联/围栏 `<svg>` 矢量图灯箱放大**。
 - **阅读不迷路**：标题大纲滚动联动高亮、阅读进度条、返回顶部、`Alt+←` / `Alt+→` 导航历史前进后退、一键直达 `#章节`。
+- **全格式与电子书按章阅读（零新增重型依赖）**：内置纯前端按需懒加载解析引擎，支持 **Markdown / TXT（UTF-8 / UTF-16 / GB18030 / Big5 智能鉴别与手动切换分章）/ EPUB 2&3 / MOBI / AZW3 / FB2 / 原生 PDF 伴读分栏 / DOCX / HTML / IPYNB / CSV / TSV / JSONL** 共 16 种格式，支持阅读进度自动持久化与源文档防误写保护。
+- **大文档增量渲染与效率打磨**：顶层块级增量 Diff + Mermaid SVG LRU 缓存 + >150 KB 自适应防抖；Markdown 表格 CJK 等宽管道符自动对齐与 `Tab` / `Shift+Tab` 跳格续行；从网页 / ChatGPT / Excel 粘贴 `text/html` 自动智能剪藏（KaTeX 防重影、表格对齐与任务清单还原）；支持 `[[双链]]`、`#标题`、`/` 快捷补全与**多级可折叠目录树**（快速检索与新建/重命名/删除）。
+
+### 🎧 全局沉浸听书 & 手机端跨屏随身书架
+- **全局悬浮听书栏**：可拖动/收起迷你胶囊，支持正文悬停 `🔊` 与右键**点哪读哪**、15m/30m/60m/读完本章停睡眠定时、跨章自动连播、断点续听持久化（`tts_progress.json`）；默认零联网系统语音，也支持按需开启 **OpenAI 兼容 AI 拟人语音**（双句预取，异常自动回退离线语音）。
+- **原生锁屏后台 TTS 插件（Android & iOS）**：最小化自研 Tauri v2 移动插件，把整章/跨章句段队列交由原生连续播报避免 WebView 冻结断流 —— Android 采用 Kotlin `TextToSpeech` + `MediaSession` 前台通知栏与蓝牙耳机操控（来电/拔耳机自动暂停），iOS 采用 Swift `AVSpeechSynthesizer` + `UIBackgroundModes: audio` + `MPNowPlayingInfoCenter` 锁屏灵动岛控制（含语速非线性校准与隐私清单）。
+- **自适应移动端拇指 UI 壳 & 跨端传书同步**：窄屏与手机端自动切换底部拇指导航栏、支持双指捏合调字号及滑屏/左右边缘轻点翻章；内置**本地书架 Vault**、**局域网扫码秒传 LAN Drop**（零 CDN 临时随机端口 + 一次性 Token）以及 **WebDAV 双向同步**（坚果云 / Nextcloud / NAS / Alist，自动按最新时间戳合并阅读与听书进度，双端冲突保留 `.conflict-*` 备份）。
+
+### 📚 TXT / Markdown → MOBI & EPUB 电子书制作工坊
+- 一键将 `.txt` / `.md` 编译为 **Kindle `.mobi`** 与 **标准 `.epub`**（EPUB 2+3 双兼容，首条无压缩 `mimetype`）：支持编码切换鉴别、4 种分章模式与硬折行合并、3 配色 Canvas 极简封面生成、章节正文实时预览、3 字节哈希加速 PalmDOC LZ77 压缩与导出后一键打开。
+- **Windows 分级无损文件关联**：在设置面板按文档 / 电子书 / 数据分组管理默认关联，改写前备份原 `ProgId`，取消关联绝不误删系统 `ShellNew` 与其他软件项。
 
 ### ✍️ 写作者与笔记整理者
 - **多文件不串眼、关闭不误删**：强化**焦点标签页高对比视觉区分**；单标签或整窗关闭有未保存内容时，弹出清晰的**未保存三选一确认弹窗**（保存并关闭 / 不保存关闭 / 取消）。
@@ -273,7 +289,9 @@ pnpm tauri build    # 生产打包（Windows 产出 vsmreader.exe 与 NSIS 安�
 ```
 
 ### 发布流程（自动全平台构建）
-- 仓库已内置 `.github/workflows/build-release.yml`：将版本号同步更新后推送 `v*` 标签到 GitHub，**GitHub Actions** 会自动并行构建 Windows（绿色版 `vsmreader.exe` + NSIS `setup.exe`）与 macOS（`aarch64.dmg` + `x64.dmg`）并生成 Draft Release，确认后点 Publish 即可。
+- 仓库已内置 `.github/workflows/build-release.yml`：将版本号同步更新后推送 `v*` 标签到 GitHub，**GitHub Actions** 会自动并行构建 Windows（绿色版 `vsmreader.exe` + NSIS `setup.exe`）、macOS（`aarch64.dmg` + `x64.dmg`）、Android（`vsmreader_android_arm64.apk`）与 iOS（`vsmreader_ios_arm64*.ipa`）并生成 Draft Release，确认后点 Publish 即可。
+- 同时提供独立手动工作流 `.github/workflows/build-android.yml` 与 `.github/workflows/build-ios.yml`（支持免证书侧载版或配置签名 Secrets 直传 TestFlight）。
+- 移动端本地工程模板初始化后可运行 `pnpm mobile:patch`（支持 `--app-store` 严格 ATS 模式）幂等修补原生配置，详见 [《移动端工程初始化、云端构建与 iOS 提审指南》](docs/MOBILE_BUILD_GUIDE_CN.md)。
 - 再将产出安装包同步上传至 [Gitee Releases](https://gitee.com/coolender/vs_md_tool/releases)，供国内用户高速下载。
 
 </details>
@@ -290,7 +308,7 @@ pnpm tauri build    # 生产打包（Windows 产出 vsmreader.exe 与 NSIS 安�
 ## 🛠️ 技术栈
 
 - **前端**：Svelte 5 + TypeScript + Vite · CodeMirror 6 · markdown-it + Shiki + KaTeX + Mermaid
-- **后端**：Tauri 2（Rust）· 单实例 / 窗口状态记忆 / 文件关联 / 原子写盘 / 只读 Git 摘要 / 原生全文检索
+- **后端**：Tauri 2（Rust）· 单实例 / 窗口状态记忆 / 分级无损文件关联 / 原子写盘 / 本地书架 / LAN Drop 传书 / WebDAV 同步 / 只读 Git 摘要 / 原生全文检索 / 最小化原生锁屏后台 TTS 插件（Kotlin + Swift）
 
 ## 📄 许可证
 

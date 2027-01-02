@@ -8,12 +8,13 @@ Too fast and light to feel like Electron — too capable to be "just a viewer".<
 Open and read instantly, write with full anti-loss safety, and wake up an optional doc + codebase AI copilot only when you want it.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-lightgrey)](https://github.com/coolender/vs_md_tool/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Android%20%7C%20iOS-lightgrey)](https://github.com/coolender/vs_md_tool/releases)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2%20%2B%20Svelte%205-orange)](https://tauri.app/)
 [![Portable Size](https://img.shields.io/badge/Windows%20Portable-~7.8%20MB-brightgreen)](https://github.com/coolender/vs_md_tool/releases)
 [![Privacy](https://img.shields.io/badge/AI-Silent%20by%20Default%20%7C%200%20Requests-success)](docs/AI_GUIDE.md)
+[![GitHub Downloads](https://img.shields.io/github/downloads/coolender/vs_md_tool/total)](https://github.com/coolender/vs_md_tool/releases)
 
-[简体中文](README_CN.md) | **English** · [⬇️ GitHub Releases](https://github.com/coolender/vs_md_tool/releases) · [⬇️ Gitee Mirror (China)](https://gitee.com/coolender/vs_md_tool/releases) · [📚 User Manual](docs/USER_MANUAL.md) · [▶️ 90s Video Tutorial (ZH)](docs/media/vsmreader-quickstart.mp4) · [🤖 AI Guide](docs/AI_GUIDE.md)
+[简体中文](README_CN.md) | **English** · [⬇️ GitHub Releases](https://github.com/coolender/vs_md_tool/releases) · [⬇️ Gitee Mirror (China)](https://gitee.com/coolender/vs_md_tool/releases) · [📱 Mobile Build Guide (ZH)](docs/MOBILE_BUILD_GUIDE_CN.md) · [📚 User Manual](docs/USER_MANUAL.md) · [▶️ 90s Video Tutorial (ZH)](docs/media/vsmreader-quickstart.mp4) · [🤖 AI Guide](docs/AI_GUIDE.md)
 
 </div>
 
@@ -29,9 +30,12 @@ Grab the build for your OS from Releases — both mirrors host identical binarie
 | `VsMReader_*_x64-setup.exe` | Windows | NSIS installer (no admin rights required) |
 | `VsMReader_*_aarch64.dmg` | macOS · Apple Silicon (M1/M2/M3/M4) | Drag into Applications |
 | `VsMReader_*_x64.dmg` | macOS · Intel | Drag into Applications |
+| `vsmreader_android_arm64.apk` | Android (ARM64) | Sideload APK (~12.3 MB, ~7.6 MB zipped) with local library vault, QR transfer & lock-screen native TTS |
+| `vsmreader_ios_arm64*.ipa` | iOS (ARM64) | Signed or unsigned sideload IPA (~6.5 MB) for AltStore / SideStore / Sideloadly |
 
 - **Global / macOS**: [GitHub Releases](https://github.com/coolender/vs_md_tool/releases)
 - **Fast mirror in China**: [Gitee Releases](https://gitee.com/coolender/vs_md_tool/releases)
+- **Mobile Preview Builds**: Tagged `v*` releases bundle all platforms into Releases automatically. Between tagged releases, sign in to GitHub and download the latest **Artifacts** from [GitHub Actions](https://github.com/coolender/vs_md_tool/actions) (`Build Android APK` / `Build iOS IPA`).
 
 > 💡 **USB-Stick Portable Mode**: Drop an empty `portable.txt` next to `vsmreader.exe` on Windows to keep all settings, bookmarks, drafts, and AI cache inside a local `data/` folder right beside the executable.
 
@@ -71,10 +75,11 @@ Grab the build for your OS from Releases — both mirrors host identical binarie
 
 | | **VsMReader** | Typical Electron Markdown Apps | Basic Text Editors / Viewers |
 |---|---|---|---|
-| **Size & Startup** | **~7.8 MB native desktop app**, launches in milliseconds | Often 150–400 MB, heavier memory footprint | Light, but weak rendering/editing |
-| **Privacy & Offline-First** | **Local-first · Zero network calls** (AI UI isn't even loaded when off) | Often bundled with cloud sync/telemetry | Offline, but no knowledge base |
-| **Reading & Rich Tags** | Shiki / KaTeX / Mermaid / **multi-line `<svg>` figures** / foldable callouts / `:::containers` / `<think>` / footnotes / sanitized HTML | Often needs plugins or breaks on rich HTML | Minimal formatting |
-| **Anti-Loss Safety** | Per-tab undo stack + throttled auto-save + crash drafts + atomic writes + **3-way unsaved close dialog** | Varies | Easy to lose unsaved edits |
+| **Size & Startup** | **~7.8 MB desktop / ~12.3 MB Android / ~6.5 MB iOS**, launches in milliseconds | Often 150–400 MB, heavier memory footprint | Light, but weak rendering/editing |
+| **Privacy & Offline-First** | **Local-first · Zero network calls** (AI & optional voice UI aren't even loaded when off) | Often bundled with cloud sync/telemetry | Offline, but no knowledge base |
+| **Formats, E-Books & Rich Tags** | **16 formats (EPUB/MOBI/AZW3/FB2/TXT/PDF/DOCX/HTML/IPYNB/CSV/JSONL)** + Shiki / KaTeX / Mermaid / **multi-line `<svg>`** / callouts / `<think>` / footnotes | Often needs plugins or Markdown-only | Minimal formatting |
+| **Audio & Mobile Experience** | **Floating TTS + native lock-screen background TTS** (Android `MediaSession` / iOS `MPNowPlayingInfoCenter`) + thumb nav + **LAN QR Drop & WebDAV sync** | WebView freezes on lock screen | No audiobook or mobile app |
+| **Anti-Loss Safety** | Per-tab undo stack + throttled auto-save + crash drafts + atomic writes + **3-way unsaved close dialog** + **tiered non-destructive file associations** | Varies | Easy to lose unsaved edits |
 | **Docs + Source Code** | File tree (with code peek toggle), Outline, `[[WikiLinks]]` + Backlinks, native Rust search, **Git sidebar & Diff Workbench (history/range/remotes/blame/AI context pack)**, **PyCharm-grade Code Peek with Compare-with-Local side-by-side Diff** | Usually no native Git history diff | None |
 | **AI Workbench** | **Scene-based workbench (19 skills, lazy-loaded)** + Diff doc editing + **Read-only Code Agent** + **AI Code Review (`/review`)** + **Git Range → Doc Sync (`/git`)** + **Viral Monetization (`/viral`)** + **All-Crowd Tutor (`/tutor`)** + **Slides (`/slides`)** + **Synthesis (`/synth`)** | Single chat box or locked-in subscription | None |
 
@@ -87,6 +92,17 @@ Grab the build for your OS from Releases — both mirrors host identical binarie
 - **Effortless font zoom**: Toolbar `− / size / +` buttons, **`Ctrl+Mouse Wheel`**, `Ctrl++` / `Ctrl+-` / `Ctrl+0`, with a clean floating size HUD.
 - **Rich tag visualization (strictly XSS-sanitized)**: Shiki highlighting (20+ languages), KaTeX math, Mermaid diagrams, **safe HTML tags** (`<kbd>`, `<mark>`, `<details>`, `<sub>`/`<sup>`, HTML tables, `<img width>`, etc.), **custom containers** (`:::tip`, `:::warning`, `:::details`), **foldable Obsidian callouts** (`> [!tip]-`), **collapsible AI `<think>` blocks**, footnotes `[^1]`, and **zoomable inline/fenced `<svg>` vector figures**.
 - **Stay oriented**: Scroll-synced Outline tree, reading progress bar, back-to-top button, `Alt+←` / `Alt+→` tab navigation history, and `#heading` jumps.
+- **16-Format & E-Book Engine (Zero Heavy Dependencies)**: Lazy-loaded parsers for **Markdown, TXT (smart UTF-8 / UTF-16 / GB18030 / Big5 detection & manual override), EPUB 2/3, MOBI, AZW3, FB2, native split-view PDF companion notes, DOCX, HTML, IPYNB, CSV, TSV, and JSONL**, with automatic progress persistence and read-only source protection.
+- **Large-Doc Performance & Editing Polish**: Top-level block DOM diff + Mermaid SVG LRU cache + adaptive >150 KB debounce; CJK-aligned Markdown table formatting with `Tab`/`Shift+Tab` cell navigation; smart HTML/Excel/KaTeX clipboard paste; `[[WikiLink]]`, `#heading`, and `/` completions; and a **collapsible multi-level file tree** with quick filtering and create/rename/delete actions.
+
+### 🎧 Floating TTS Audiobook & Mobile Library Sync
+- **Global Floating TTS Bar**: Draggable collapsible pill supporting click-to-read from any paragraph, `15m`/`30m`/`60m`/end-of-chapter sleep timers, auto next-chapter playback, breakpoint resume (`tts_progress.json`), offline system voices, and optional **OpenAI-compatible AI TTS** with dual-sentence prefetch and automatic offline fallback.
+- **Native Lock-Screen Background TTS Plugin (Android & iOS)**: Minimal custom Tauri v2 mobile plugin hands chapter queues directly to native speech engines so playback survives screen lock without WebView suspension — Android uses Kotlin `TextToSpeech` + `MediaSession` foreground notification & Bluetooth controls (auto-pauses on calls/unplug); iOS uses Swift `AVSpeechSynthesizer` + `UIBackgroundModes: audio` + `MPNowPlayingInfoCenter` (with calibrated speech rate and `PrivacyInfo.xcprivacy`).
+- **Adaptive Mobile Thumb Shell, LAN Drop & WebDAV Sync**: Bottom thumb navigation bar on narrow viewports/phones, pinch-to-zoom font sizing, swipe & edge-tap chapter turns, built-in **Local Library Vault**, **LAN Drop QR transfer** (ephemeral port + one-time token, zero CDN), and **WebDAV two-way sync** (Jianguoyun / Nextcloud / NAS / Alist with Last-Write-Wins progress merge and `.conflict-*` backups).
+
+### 📚 TXT / Markdown → MOBI & EPUB E-Book Studio
+- Convert `.txt` or `.md` directly into **Kindle `.mobi`** and **EPUB 2+3** (uncompressed first `mimetype` entry) with encoding switcher, 4 chapter-splitting modes, hard-wrap joining, 3-palette Canvas cover generator, live chapter preview, hash-accelerated PalmDOC LZ77 compression, and one-click open after export.
+- **Tiered Non-Destructive Windows File Associations**: Manage Markdown, e-book, and data extensions independently, backing up previous `ProgId` values and preserving `ShellNew` / third-party entries when unregistering.
 
 ### ✍️ Writers & Note-Takers
 - **Unmistakable tabs & close safety**: High-contrast active tab styling so multi-file sessions stay readable; closing a dirty tab or the window triggers a clean **3-way unsaved confirmation dialog** (Save & Close / Don't Save / Cancel).
@@ -273,7 +289,9 @@ pnpm tauri build    # Production build (Windows portable exe + NSIS installer; m
 ```
 
 ### Release Process
-- `.github/workflows/build-release.yml` automatically builds all 4 release artifacts (Windows `vsmreader.exe` + NSIS installer, macOS `aarch64.dmg` + `x64.dmg`) into a GitHub Draft Release whenever a `v*` tag is pushed to GitHub.
+- `.github/workflows/build-release.yml` automatically builds Windows (`vsmreader.exe` + NSIS installer), macOS (`aarch64.dmg` + `x64.dmg`), Android (`vsmreader_android_arm64.apk`), and iOS (`vsmreader_ios_arm64*.ipa`) into a GitHub Draft Release whenever a `v*` tag is pushed to GitHub.
+- Standalone manual workflows `.github/workflows/build-android.yml` and `.github/workflows/build-ios.yml` support on-demand mobile builds (unsigned sideload IPA by default, or signed IPA / TestFlight upload when signing secrets are configured).
+- Run `pnpm mobile:patch` (add `--app-store` for strict ATS) after `tauri android/ios init`; see [Mobile Build & iOS Review Guide (ZH)](docs/MOBILE_BUILD_GUIDE_CN.md).
 - After publishing on GitHub, mirror the same release binaries to [Gitee Releases](https://gitee.com/coolender/vs_md_tool/releases).
 
 </details>
@@ -290,7 +308,7 @@ If VsMReader saves you time or helps power your publishing workflow, please cons
 ## 🛠️ Tech Stack
 
 - **Frontend**: Svelte 5 + TypeScript + Vite · CodeMirror 6 · markdown-it + Shiki + KaTeX + Mermaid
-- **Backend**: Tauri 2 (Rust) · single instance, window state, file associations, atomic file I/O, read-only Git summary, native folder search
+- **Backend**: Tauri 2 (Rust) · single instance, window state, tiered file associations, atomic file I/O, local library vault, LAN Drop QR transfer, WebDAV sync, read-only Git summary, native search, minimal native lock-screen TTS plugin (Kotlin + Swift)
 
 ## 📄 License
 
