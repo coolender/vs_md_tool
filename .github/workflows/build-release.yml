@@ -360,6 +360,7 @@ jobs:
             cp "$IPA_SRC" vsmreader_ios_arm64.ipa
             echo "ipa_path=vsmreader_ios_arm64.ipa" >> "$GITHUB_OUTPUT"
           else
+            unset APPLE_DEVELOPMENT_TEAM APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_PROVISIONING_PROFILE_BASE64 APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_P8_BASE64
             pnpm tauri ios build --target aarch64 --no-sign --ci
             EXISTING_IPA=$(find src-tauri/gen/apple/build -name "*.ipa" | head -n 1 || true)
             if [ -n "$EXISTING_IPA" ]; then
