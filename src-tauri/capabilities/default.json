@@ -19,7 +19,8 @@
     "fs:allow-exists",
     "fs:allow-read-dir",
     "opener:allow-open-url",
-    "window-state:default"
+    "window-state:default",
+    "native-tts:default"
   ]
 }
 

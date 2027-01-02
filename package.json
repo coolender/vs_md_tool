@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "tauri": "node scripts/tauri-clean.mjs",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "mobile:patch": "node scripts/patch-mobile-gen.mjs",
     "icon": "node scripts/gen-icon.mjs && tauri icon source-icon.png"
   },
   "dependencies": {

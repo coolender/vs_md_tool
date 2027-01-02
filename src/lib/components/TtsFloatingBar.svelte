@@ -3,7 +3,7 @@
   import {
     ttsState,
     closeTtsBar,
-    listAvailableVoices,
+    listAvailableVoiceOptions,
     pauseOrResumeTts,
     restartTtsFromBeginning,
     setTtsAutoNextChapter,
@@ -14,18 +14,20 @@
     stopTts,
     formatSleepCountdown,
     type TtsSleepMode,
+    type TtsVoiceOption,
   } from "../persona/ttsReader.ts";
   import { aiConfig, updateAiConfig, DEFAULT_AI_TTS } from "../ai/store.ts";
   import { activeBooks } from "../formats/bookStore.ts";
   import { activeId } from "../stores/doc.ts";
   import { isMobileShell } from "../mobile/store.ts";
+  import { isMobile } from "../tauri/fs.ts";
 
   export let onRequestStart: () => void = () => {};
 
   let collapsed = false;
   let showSleepMenu = false;
   let showVoicePanel = false;
-  let voices: SpeechSynthesisVoice[] = [];
+  let voices: TtsVoiceOption[] = [];
 
   // 悬浮位置（支持拖动 + resize 边界夹紧）
   let posX = 24;
@@ -75,7 +77,9 @@
   ];
 
   function refreshVoices() {
-    voices = listAvailableVoices();
+    void listAvailableVoiceOptions().then((list) => {
+      voices = list;
+    });
   }
 
   function clampPosition() {
@@ -248,8 +252,15 @@
               待机
             {/if}
           </span>
-          <span class="tts-engine-tag" class:ai={aiTts.enabled}>
-            {aiTts.enabled ? "AI语音" : "系统离线"}
+          <span
+            class="tts-engine-tag"
+            class:ai={aiTts.enabled}
+            class:native={!aiTts.enabled && ($ttsState.engine === "native" || isMobile)}
+            title={!aiTts.enabled && ($ttsState.engine === "native" || isMobile)
+              ? "原生系统后台语音引擎：支持锁屏息屏连续听书与蓝牙耳机操控"
+              : undefined}
+          >
+            {aiTts.enabled ? "AI语音" : $ttsState.engine === "native" || isMobile ? "锁屏原生" : "系统离线"}
           </span>
           {#if isEbook}
             <button
@@ -331,7 +342,11 @@
         {#if showVoicePanel}
           <div class="tts-pop voice-pop">
             <div class="vp-section">
-              <div class="vp-title">系统离线语音（零联网）</div>
+              <div class="vp-title">
+                {$ttsState.engine === "native" || isMobile
+                  ? "原生锁屏离线语音（息屏连播 / 蓝牙操控）"
+                  : "系统离线语音（零联网）"}
+              </div>
               <select
                 class="vp-input"
                 value={$ttsState.voiceURI}
@@ -340,7 +355,7 @@
               >
                 <option value="">默认系统语音（自动中/英）</option>
                 {#each voices as v}
-                  <option value={v.voiceURI}>{v.name} ({v.lang})</option>
+                  <option value={v.id}>{v.name}</option>
                 {/each}
               </select>
             </div>
@@ -515,6 +530,11 @@
     color: var(--accent);
     border-color: color-mix(in srgb, var(--accent) 45%, transparent);
     background: var(--accent-soft);
+  }
+  .tts-engine-tag.native {
+    color: #15803d;
+    border-color: color-mix(in srgb, #16a34a 40%, transparent);
+    background: color-mix(in srgb, #16a34a 10%, transparent);
   }
   .tts-snippet {
     font-size: 11px;

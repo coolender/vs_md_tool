@@ -1,0 +1,28 @@
+[package]
+name = "tauri-plugin-native-tts"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "VsMReader native lock-screen background TTS bridge (Android TextToSpeech + MediaSession, iOS AVSpeechSynthesizer + MPNowPlayingInfoCenter)"
+authors = ["coolender"]
+build = "build.rs"
+links = "tauri-plugin-native-tts"
+
+[lib]
+name = "tauri_plugin_native_tts"
+path = "src/lib.rs"
+
+[dependencies]
+tauri = { version = "2", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# iOS 上 PluginApi::register_ios_plugin 受 feature = "wry" 门控（tauri 2.12）
+[target.'cfg(target_os = "ios")'.dependencies]
+tauri = { version = "2", default-features = false, features = ["wry"] }
+
+[build-dependencies]
+tauri-plugin = { version = "2.7", features = ["build"] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+plist = "1"

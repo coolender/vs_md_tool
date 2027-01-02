@@ -16,6 +16,7 @@
     "fs:allow-write-file",
     "fs:allow-exists",
     "fs:allow-read-dir",
-    "opener:allow-open-url"
+    "opener:allow-open-url",
+    "native-tts:default"
   ]
 }

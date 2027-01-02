@@ -42,7 +42,8 @@ jobs:
         | `*-setup.exe` | Windows | NSIS 安装包 / NSIS installer |
         | `*_aarch64.dmg` | macOS · Apple Silicon (M1/M2/M3) | 拖入 Applications 安装 / Drag to Applications |
         | `*_x64.dmg` | macOS · Intel | 拖入 Applications 安装 / Drag to Applications |
-        | `vsmreader_android_arm64.apk` | Android (ARM64) | 手机端直装包（含本地书架与扫码传书）/ Android sideload APK |
+        | `vsmreader_android_arm64.apk` | Android (ARM64) | 手机端直装包（含本地书架、扫码传书与锁屏原生听书）/ Android sideload APK |
+        | `vsmreader_ios_arm64*.ipa` | iOS (ARM64) | 签名版或 AltStore/SideStore 侧载包（含锁屏原生听书）/ iOS IPA |
         | `Source code (zip/tar.gz)` | — | 源代码，普通用户无需下载 / Source code, not for end users |
 
         > 💡 Windows 用户推荐绿色版 `vsmreader.exe`，免安装、可随身携带（U 盘便携模式见 README）。
@@ -129,7 +130,8 @@ jobs:
         | `*-setup.exe` | Windows | NSIS 安装包 / NSIS installer |
         | `*_aarch64.dmg` | macOS · Apple Silicon (M1/M2/M3) | 拖入 Applications 安装 / Drag to Applications |
         | `*_x64.dmg` | macOS · Intel | 拖入 Applications 安装 / Drag to Applications |
-        | `vsmreader_android_arm64.apk` | Android (ARM64) | 手机端直装包（含本地书架与扫码传书）/ Android sideload APK |
+        | `vsmreader_android_arm64.apk` | Android (ARM64) | 手机端直装包（含本地书架、扫码传书与锁屏原生听书）/ Android sideload APK |
+        | `vsmreader_ios_arm64*.ipa` | iOS (ARM64) | 签名版或 AltStore/SideStore 侧载包（含锁屏原生听书）/ iOS IPA |
         | `Source code (zip/tar.gz)` | — | 源代码，普通用户无需下载 / Source code, not for end users |
 
         > 💡 Windows 用户推荐绿色版 `vsmreader.exe`，免安装、可随身携带（U 盘便携模式见 README）。
@@ -181,17 +183,8 @@ jobs:
             pnpm tauri android init --ci --skip-targets-install
           fi
 
-      - name: Enable cleartext traffic for LAN Drop & local NAS WebDAV
-        run: |
-          MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ]; then
-            if grep -q "usesCleartextTraffic" "$MANIFEST"; then
-              sed -i 's/android:usesCleartextTraffic="[^"]*"/android:usesCleartextTraffic="true"/g' "$MANIFEST"
-            else
-              sed -i 's/<application\b/<application android:usesCleartextTraffic="true"/' "$MANIFEST"
-            fi
-          fi
-          grep -n "usesCleartextTraffic" "$MANIFEST" || true
+      - name: Patch AndroidManifest (cleartext traffic for LAN Drop & local NAS WebDAV)
+        run: node scripts/patch-mobile-gen.mjs
 
       - name: Build Android ARM64 APK
         run: pnpm tauri android build --apk --target aarch64 --ci
@@ -252,3 +245,143 @@ jobs:
           draft: true
           body: ${{ env.RELEASE_BODY }}
           files: vsmreader_android_arm64.apk
+
+  build-ios:
+    runs-on: macos-latest
+    env:
+      RELEASE_BODY: |
+        ## 下载说明 / Download Guide
+
+        按平台选择对应文件 / Pick the file for your platform:
+
+        | 文件 / File | 平台 / Platform | 说明 / Description |
+        |---|---|---|
+        | `vsmreader.exe` | Windows | 🟢 绿色版，双击即用，免安装 / Portable, no install |
+        | `*-setup.exe` | Windows | NSIS 安装包 / NSIS installer |
+        | `*_aarch64.dmg` | macOS · Apple Silicon (M1/M2/M3) | 拖入 Applications 安装 / Drag to Applications |
+        | `*_x64.dmg` | macOS · Intel | 拖入 Applications 安装 / Drag to Applications |
+        | `vsmreader_android_arm64.apk` | Android (ARM64) | 手机端直装包（含本地书架、扫码传书与锁屏原生听书）/ Android sideload APK |
+        | `vsmreader_ios_arm64*.ipa` | iOS (ARM64) | 签名版或 AltStore/SideStore 侧载包（含锁屏原生听书）/ iOS IPA |
+        | `Source code (zip/tar.gz)` | — | 源代码，普通用户无需下载 / Source code, not for end users |
+
+        > 💡 Windows 用户推荐绿色版 `vsmreader.exe`，免安装、可随身携带（U 盘便携模式见 README）。
+        > 💡 macOS 用户按芯片选择：M 系列选 `aarch64`，Intel 选 `x64`。
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ios-arm64
+
+      - name: Ensure xcodegen is installed
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Initialize Tauri iOS project
+        run: |
+          if [ ! -d "src-tauri/gen/apple" ]; then
+            pnpm tauri ios init --ci
+          fi
+
+      - name: Patch iOS Info.plist & PrivacyInfo.xcprivacy
+        run: node scripts/patch-mobile-gen.mjs
+
+      - name: Build iOS IPA (signed if secrets configured, otherwise unsigned sideload)
+        id: ios_pkg
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+        run: |
+          HAS_CERT=false
+          HAS_API_KEY=false
+          if [ -n "$APPLE_CERTIFICATE_BASE64" ] && [ -n "$APPLE_CERTIFICATE_PASSWORD" ] && [ -n "$APPLE_PROVISIONING_PROFILE_BASE64" ] && [ -n "$APPLE_DEVELOPMENT_TEAM" ]; then
+            HAS_CERT=true
+          fi
+          if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY_P8_BASE64" ] && [ -n "$APPLE_DEVELOPMENT_TEAM" ]; then
+            HAS_API_KEY=true
+          fi
+
+          if [ "$HAS_CERT" = "true" ] || [ "$HAS_API_KEY" = "true" ]; then
+            if [ "$HAS_CERT" = "true" ]; then
+              CERT_PATH="$RUNNER_TEMP/build_cert.p12"
+              PP_PATH="$RUNNER_TEMP/build_profile.mobileprovision"
+              KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+              KEYCHAIN_PASS="$(uuidgen)"
+              echo "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+              echo "$APPLE_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PP_PATH"
+              security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+              security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+              security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+              security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+              security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+              security list-keychains -d user -s "$KEYCHAIN_PATH"
+              mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+              PROFILE_UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" /dev/stdin <<< "$(security cms -D -i "$PP_PATH")")
+              cp "$PP_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+            fi
+            if [ "$HAS_API_KEY" = "true" ]; then
+              mkdir -p "$RUNNER_TEMP/private_keys"
+              echo "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/private_keys/AuthKey_${APPLE_API_KEY}.p8"
+              export API_PRIVATE_KEYS_DIR="$RUNNER_TEMP/private_keys"
+            fi
+            pnpm tauri ios build --export-method app-store-connect --target aarch64 --ci
+            IPA_SRC=$(find src-tauri/gen/apple/build -name "*.ipa" | head -n 1)
+            test -n "$IPA_SRC"
+            cp "$IPA_SRC" vsmreader_ios_arm64.ipa
+            echo "ipa_path=vsmreader_ios_arm64.ipa" >> "$GITHUB_OUTPUT"
+          else
+            pnpm tauri ios build --target aarch64 --no-sign --ci
+            EXISTING_IPA=$(find src-tauri/gen/apple/build -name "*.ipa" | head -n 1 || true)
+            if [ -n "$EXISTING_IPA" ]; then
+              cp "$EXISTING_IPA" vsmreader_ios_arm64_unsigned.ipa
+            else
+              APP_PATH=$(find src-tauri/gen/apple/build -name "*.app" -maxdepth 6 | head -n 1)
+              test -n "$APP_PATH"
+              rm -rf "$RUNNER_TEMP/Payload"
+              mkdir -p "$RUNNER_TEMP/Payload"
+              cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/"
+              APP_NAME=$(basename "$APP_PATH")
+              codesign --force --deep --sign - "$RUNNER_TEMP/Payload/$APP_NAME"
+              (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/vsmreader_ios_arm64_unsigned.ipa" Payload)
+            fi
+            echo "ipa_path=vsmreader_ios_arm64_unsigned.ipa" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsmreader-ios-arm64
+          path: ${{ steps.ios_pkg.outputs.ipa_path }}
+          retention-days: 30
+
+      - name: Upload iOS IPA to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          draft: true
+          body: ${{ env.RELEASE_BODY }}
+          files: ${{ steps.ios_pkg.outputs.ipa_path }}

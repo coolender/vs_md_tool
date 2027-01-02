@@ -1,0 +1,20 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = "允许前端调用原生锁屏后台 TTS 队列控制、音色枚举与状态监听"
+permissions = [
+  "allow-is-available",
+  "allow-list-voices",
+  "allow-start-queue",
+  "allow-append-queue",
+  "allow-truncate-queue",
+  "allow-pause",
+  "allow-resume",
+  "allow-stop",
+  "allow-step",
+  "allow-set-rate",
+  "allow-set-sleep-deadline",
+  "allow-get-state",
+  "allow-register-listener",
+  "allow-remove-listener",
+]

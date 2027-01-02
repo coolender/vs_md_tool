@@ -1,0 +1,3 @@
+-keep class com.vsmreader.nativetts.NativeTtsPlugin { *; }
+-keep class com.vsmreader.nativetts.NativeTtsService { *; }
+-keep @app.tauri.annotation.InvokeArg class com.vsmreader.nativetts.** { *; }

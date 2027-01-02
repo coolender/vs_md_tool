@@ -21,10 +21,18 @@ src-tauri/gen/
 key.properties
 keystore.properties
 
-# ===== Android 构建产物 =====
+# ===== Android / iOS 构建产物与插件编译缓存 =====
 *.apk
 *.apk.idsig
 *.aab
+*.ipa
+src-tauri/plugins/*/.tauri/
+src-tauri/plugins/*/target/
+src-tauri/plugins/*/android/.tauri/
+src-tauri/plugins/*/android/build/
+src-tauri/plugins/*/android/.gradle/
+src-tauri/plugins/*/ios/.build/
+src-tauri/plugins/*/ios/Packages/
 
 # ===== 本机环境配置（含机器相关路径，如 NDK / SDK 位置）=====
 src-tauri/.cargo/config.toml

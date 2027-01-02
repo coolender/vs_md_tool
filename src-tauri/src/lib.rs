@@ -139,7 +139,8 @@ pub fn run() {
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_opener::init());
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_native_tts::init());
 
     // 桌面专属插件：仅非移动平台注册。
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

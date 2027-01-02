@@ -1,7 +1,14 @@
 import { writable, get } from "svelte/store";
 import { aiConfig } from "../ai/store.ts";
 import { activeBooks, switchBookChapter } from "../formats/bookStore.ts";
-import { isTauri } from "../tauri/fs.ts";
+import { isMobile, isTauri } from "../tauri/fs.ts";
+import type { NativeQueuePlan, NativeTtsSnapshot } from "./nativeTtsClient.ts";
+
+export interface TtsVoiceOption {
+  id: string;
+  name: string;
+  lang: string;
+}
 
 export interface TtsSegment {
   index: number;
@@ -32,7 +39,7 @@ export interface TtsState {
   currentText: string;
   sleepMode: TtsSleepMode;
   sleepRemainingSec: number;
-  engine: "web" | "ai";
+  engine: "web" | "native" | "ai";
   loadingAudio: boolean;
   error: string;
   autoNextChapter: boolean;
@@ -70,7 +77,7 @@ function isAiTtsEnabled(): boolean {
 export const ttsBarVisible = writable<boolean>(false);
 
 export const ttsState = writable<TtsState>({
-  supported: isSpeechSupported(),
+  supported: isSpeechSupported() || isMobile,
   playing: false,
   paused: false,
   rate: 1.0,
@@ -444,13 +451,26 @@ let _pendingChapterWait: {
   timer: ReturnType<typeof setTimeout>;
 } | null = null;
 let _aiModPromise: Promise<typeof import("./aiTtsClient.ts")> | null = null;
+let _nativeModPromise: Promise<typeof import("./nativeTtsClient.ts")> | null = null;
+let _nativeUnlisten: (() => Promise<void>) | null = null;
+let _nativePlan: NativeQueuePlan | null = null;
+let _nativeAvailCache: boolean | null = null;
+let _nativeVisibilityBound = false;
 let _usingAiEngine = false;
+let _usingNativeEngine = false;
 
 function loadAiTtsClient(): Promise<typeof import("./aiTtsClient.ts")> {
   if (!_aiModPromise) {
     _aiModPromise = import("./aiTtsClient.ts");
   }
   return _aiModPromise;
+}
+
+function loadNativeTtsClient(): Promise<typeof import("./nativeTtsClient.ts")> {
+  if (!_nativeModPromise) {
+    _nativeModPromise = import("./nativeTtsClient.ts");
+  }
+  return _nativeModPromise;
 }
 
 function clearPendingChapterWait(): void {
@@ -478,6 +498,9 @@ function cancelAllPlayback(): void {
   if (_aiModPromise) {
     void _aiModPromise.then((m) => m.clearAiTtsBuffer()).catch(() => {});
   }
+  if (_usingNativeEngine && _nativeModPromise) {
+    void _nativeModPromise.then((m) => m.stopNativeTts()).catch(() => {});
+  }
 }
 
 export function listAvailableVoices(): SpeechSynthesisVoice[] {
@@ -489,6 +512,217 @@ export function listAvailableVoices(): SpeechSynthesisVoice[] {
     if (aZh !== bZh) return aZh - bZh;
     return a.name.localeCompare(b.name);
   });
+}
+
+export async function listAvailableVoiceOptions(): Promise<TtsVoiceOption[]> {
+  if (isMobile) {
+    try {
+      const mod = await loadNativeTtsClient();
+      const avail = await mod.isNativeTtsAvailable();
+      _nativeAvailCache = avail.available;
+      if (avail.available) {
+        const nativeVoices = await mod.listNativeTtsVoices();
+        if (nativeVoices.length > 0) return nativeVoices;
+      }
+    } catch {
+      /* ignore and fall back to web speech */
+    }
+  }
+  return listAvailableVoices().map((v) => ({
+    id: v.voiceURI,
+    name: `${v.name} (${v.lang})`,
+    lang: v.lang,
+  }));
+}
+
+async function ensureNativeListenerBound(mod: typeof import("./nativeTtsClient.ts")): Promise<void> {
+  if (!_nativeUnlisten) {
+    try {
+      _nativeUnlisten = await mod.subscribeNativeTtsState((snap) => {
+        applyNativeSnapshot(mod, snap);
+      });
+    } catch {
+      /* ignore */
+    }
+  }
+  if (!_nativeVisibilityBound && typeof document !== "undefined" && typeof window !== "undefined") {
+    _nativeVisibilityBound = true;
+    const resync = () => {
+      if (!_usingNativeEngine) return;
+      if (document.visibilityState && document.visibilityState !== "visible") return;
+      void mod.getNativeTtsState().then((snap) => {
+        if (snap) applyNativeSnapshot(mod, snap);
+      });
+    };
+    document.addEventListener("visibilitychange", resync);
+    window.addEventListener("focus", resync);
+  }
+}
+
+function applyNativeSnapshot(
+  mod: typeof import("./nativeTtsClient.ts"),
+  snap: NativeTtsSnapshot,
+): void {
+  if (!_usingNativeEngine || _stoppedByUser) return;
+  if (snap.status === "sleep_timeout") {
+    clearSleepInterval();
+    _sleepDeadlineMs = null;
+    stopTts({ preserveBreakpoint: true });
+    ttsState.update((s) => ({ ...s, sleepMode: "off", sleepRemainingSec: 0 }));
+    return;
+  }
+  if (snap.status === "completed") {
+    const st = get(ttsState);
+    if (st.sleepMode === "chapter") {
+      stopTts({ preserveBreakpoint: false });
+      ttsState.update((s) => ({ ...s, sleepMode: "off", sleepRemainingSec: 0 }));
+      return;
+    }
+    stopTts({ preserveBreakpoint: false });
+    return;
+  }
+  if (snap.status === "stopped") {
+    stopTts({ preserveBreakpoint: true });
+    return;
+  }
+
+  const plan = _nativePlan;
+  if (!plan) return;
+  const pos = mod.resolveNativeQueuePosition(plan, snap.currentIndex, _currentChapterIndex);
+  if (!pos) return;
+
+  _cursor = pos.localIndex;
+  if (pos.chapterChanged && _activeTabId) {
+    _currentChapterIndex = pos.chapterIndex;
+    void switchBookChapter(_activeTabId, pos.chapterIndex);
+  } else {
+    _currentChapterIndex = pos.chapterIndex;
+  }
+  persistCurrentBreakpoint(pos.localIndex);
+
+  ttsState.update((s) => ({
+    ...s,
+    playing: snap.playing,
+    paused: snap.paused,
+    engine: "native",
+    loadingAudio: false,
+    currentSegment: pos.localIndex,
+    totalSegments: pos.chapterTotal,
+    activeDomBlock: pos.chapterChanged ? -1 : pos.domBlockIndex,
+    currentText: pos.text || snap.currentText,
+    chapterIndex: pos.chapterIndex,
+    error: snap.error ?? s.error,
+  }));
+}
+
+async function prefetchUpcomingChaptersForNative(
+  token: number,
+  mod: typeof import("./nativeTtsClient.ts"),
+  tabId: string,
+  startChapterIdx: number,
+): Promise<void> {
+  if (!tabId || startChapterIdx < 0) return;
+  const bk = get(activeBooks)[tabId];
+  if (!bk) return;
+  const st = get(ttsState);
+  if (!st.autoNextChapter || st.sleepMode === "chapter") return;
+
+  const limit = Math.min(
+    bk.book.chapters.length,
+    startChapterIdx + 1 + mod.NATIVE_PREFETCH_MAX_CHAPTERS,
+  );
+  for (let nextIdx = startChapterIdx + 1; nextIdx < limit; nextIdx++) {
+    if (token !== _runToken || _stoppedByUser || !_usingNativeEngine || !_nativePlan) return;
+    const latestState = get(ttsState);
+    if (!latestState.autoNextChapter || latestState.sleepMode === "chapter") return;
+    try {
+      const md = await bk.book.loadChapterMarkdown(nextIdx);
+      if (token !== _runToken || _stoppedByUser || !_usingNativeEngine || !_nativePlan) return;
+      const texts = extractSpeakableFromMarkdown(md);
+      if (texts.length === 0) continue;
+      const chTitle = bk.book.chapters[nextIdx]?.title ?? `第 ${nextIdx + 1} 章`;
+      const appended = mod.appendChapterToNativePlan(_nativePlan, {
+        chapterIndex: nextIdx,
+        chapterTitle: chTitle,
+        texts,
+      });
+      if (appended.addedTexts.length === 0) break;
+      _nativePlan = appended.plan;
+      await mod.appendNativeTtsQueue(
+        appended.addedTexts,
+        mod.formatLockScreenSubtitle(chTitle, bk.book.title),
+      );
+    } catch {
+      break;
+    }
+  }
+}
+
+async function tryStartNativeSpeech(token: number): Promise<boolean> {
+  if (!isMobile || _nativeAvailCache === false) return false;
+  try {
+    const mod = await loadNativeTtsClient();
+    const avail = await mod.isNativeTtsAvailable();
+    _nativeAvailCache = avail.available;
+    if (!avail.available) return false;
+    if (token !== _runToken || _stoppedByUser) return true;
+
+    await ensureNativeListenerBound(mod);
+    const st = get(ttsState);
+    const bk = _activeTabId ? get(activeBooks)[_activeTabId] : undefined;
+    const docTitle =
+      bk?.book.title ||
+      (_currentDocPath ? _currentDocPath.split(/[\\/]/).pop() ?? "VsMReader 听书" : "VsMReader 听书");
+    const chapterTitle =
+      bk && _currentChapterIndex >= 0
+        ? bk.book.chapters[_currentChapterIndex]?.title ?? `第 ${_currentChapterIndex + 1} 章`
+        : "";
+
+    _nativePlan = mod.createNativeQueuePlan({
+      docPath: _currentDocPath,
+      docTitle,
+      chapterIndex: _currentChapterIndex,
+      chapterTitle,
+      texts: _queue.map((q) => q.text),
+      domBlocks: _queue.map((q) => q.domBlockIndex),
+    });
+    _usingNativeEngine = true;
+    _usingAiEngine = false;
+
+    const subtitle = mod.formatLockScreenSubtitle(chapterTitle, docTitle);
+    const snap = await mod.startNativeTtsQueue({
+      segments: _queue.map((q) => q.text),
+      startIndex: _cursor,
+      rate: st.rate,
+      voiceId: st.voiceURI || null,
+      title: docTitle,
+      subtitle,
+      sleepDeadlineMs: _sleepDeadlineMs,
+    });
+    if (token !== _runToken || _stoppedByUser) return true;
+
+    ttsState.update((s) => ({
+      ...s,
+      supported: true,
+      playing: true,
+      paused: false,
+      engine: "native",
+      loadingAudio: false,
+      currentSegment: _cursor,
+      totalSegments: _queue.length,
+      activeDomBlock: _queue[_cursor]?.domBlockIndex ?? -1,
+      currentText: _queue[_cursor]?.text ?? snap.currentText,
+      error: snap.error ?? "",
+    }));
+
+    if (bk && st.autoNextChapter && st.sleepMode !== "chapter" && _currentChapterIndex >= 0) {
+      void prefetchUpcomingChaptersForNative(token, mod, _activeTabId, _currentChapterIndex);
+    }
+    return true;
+  } catch {
+    _usingNativeEngine = false;
+    return false;
+  }
 }
 
 export function openTtsBar(): void {
@@ -503,11 +737,44 @@ export function closeTtsBar(): void {
 
 export function setTtsAutoNextChapter(enabled: boolean): void {
   ttsState.update((s) => ({ ...s, autoNextChapter: enabled }));
+  if (_usingNativeEngine && _nativeModPromise && _nativePlan) {
+    if (!enabled) {
+      const curCh = _currentChapterIndex;
+      const plan = _nativePlan;
+      void _nativeModPromise.then((mod) => {
+        const res = mod.truncateNativePlanToChapter(plan, curCh);
+        if (res.truncated) {
+          _nativePlan = res.plan;
+          void mod.truncateNativeTtsQueue(res.maxLength).catch(() => {});
+        }
+      });
+    } else if (_activeTabId && _currentChapterIndex >= 0) {
+      const token = _runToken;
+      const tabId = _activeTabId;
+      const chIdx = _currentChapterIndex;
+      void _nativeModPromise.then((mod) => {
+        void prefetchUpcomingChaptersForNative(token, mod, tabId, chIdx);
+      });
+    }
+  }
 }
 
 export function setTtsSleepTimer(mode: TtsSleepMode): void {
   clearSleepInterval();
   _sleepDeadlineMs = computeSleepDeadline(mode);
+  if (_usingNativeEngine && _nativeModPromise) {
+    const dl = _sleepDeadlineMs;
+    void _nativeModPromise.then((mod) => {
+      void mod.setNativeTtsSleepDeadline(dl).catch(() => {});
+      if (mode === "chapter" && _nativePlan) {
+        const res = mod.truncateNativePlanToChapter(_nativePlan, _currentChapterIndex);
+        if (res.truncated) {
+          _nativePlan = res.plan;
+          void mod.truncateNativeTtsQueue(res.maxLength).catch(() => {});
+        }
+      }
+    });
+  }
   if (mode === "off" || mode === "chapter") {
     ttsState.update((s) => ({
       ...s,
@@ -622,6 +889,7 @@ function speakWithWebSpeech(token: number, seg: TtsSegment): void {
   }
   const st = get(ttsState);
   _usingAiEngine = false;
+  _usingNativeEngine = false;
   const utter = new SpeechSynthesisUtterance(seg.text);
   utter.rate = st.rate;
   utter.lang = /[\u4e00-\u9fff]/.test(seg.text) ? "zh-CN" : "en-US";
@@ -706,7 +974,13 @@ function speakCurrent(token: number): void {
               loadingAudio: false,
               error: `AI 语音异常，已回退系统离线朗读：${msg.slice(0, 80)}`,
             }));
-            speakWithWebSpeech(token, seg);
+            if (isMobile && _nativeAvailCache !== false) {
+              void tryStartNativeSpeech(token).then((used) => {
+                if (!used && token === _runToken && !_stoppedByUser) speakWithWebSpeech(token, seg);
+              });
+            } else {
+              speakWithWebSpeech(token, seg);
+            }
           },
         }),
       )
@@ -718,8 +992,35 @@ function speakCurrent(token: number): void {
           loadingAudio: false,
           error: `AI 语音模块加载失败，已回退系统朗读：${msg.slice(0, 80)}`,
         }));
-        speakWithWebSpeech(token, seg);
+        if (isMobile && _nativeAvailCache !== false) {
+          void tryStartNativeSpeech(token).then((used) => {
+            if (!used && token === _runToken && !_stoppedByUser) speakWithWebSpeech(token, seg);
+          });
+        } else {
+          speakWithWebSpeech(token, seg);
+        }
       });
+    return;
+  }
+
+  if (isMobile && _nativeAvailCache !== false) {
+    ttsState.update((s) => ({
+      ...s,
+      playing: true,
+      paused: false,
+      engine: "native",
+      loadingAudio: true,
+      error: "",
+      currentSegment: _cursor,
+      totalSegments: _queue.length,
+      activeDomBlock: seg.domBlockIndex,
+      currentText: seg.text,
+    }));
+    void tryStartNativeSpeech(token).then((used) => {
+      if (!used && token === _runToken && !_stoppedByUser) {
+        speakWithWebSpeech(token, seg);
+      }
+    });
     return;
   }
 
@@ -732,7 +1033,7 @@ function beginQueue(
   opts?: StartTtsOptions,
 ): boolean {
   if (segs.length === 0) return false;
-  if (!isSpeechSupported() && !isAiTtsEnabled()) return false;
+  if (!isSpeechSupported() && !isAiTtsEnabled() && !isMobile) return false;
 
   stopTts({ preserveBreakpoint: true });
   _runToken++;
@@ -747,7 +1048,7 @@ function beginQueue(
   ttsBarVisible.set(true);
   ttsState.update((s) => ({
     ...s,
-    supported: isSpeechSupported() || isAiTtsEnabled(),
+    supported: isSpeechSupported() || isAiTtsEnabled() || isMobile,
     rate: opts?.rate ?? s.rate,
     voiceURI: opts?.voiceURI ?? s.voiceURI,
     totalSegments: segs.length,
@@ -838,6 +1139,8 @@ export function pauseOrResumeTts(): void {
           speakCurrent(_runToken);
         }
       });
+    } else if (_usingNativeEngine && _nativeModPromise) {
+      void _nativeModPromise.then((m) => m.resumeNativeTts()).catch(() => {});
     } else if (isSpeechSupported()) {
       window.speechSynthesis.resume();
     }
@@ -846,6 +1149,8 @@ export function pauseOrResumeTts(): void {
     persistCurrentBreakpoint();
     if (_usingAiEngine && _aiModPromise) {
       void _aiModPromise.then((m) => m.pauseAiTts());
+    } else if (_usingNativeEngine && _nativeModPromise) {
+      void _nativeModPromise.then((m) => m.pauseNativeTts()).catch(() => {});
     } else if (isSpeechSupported()) {
       window.speechSynthesis.pause();
     }
@@ -854,6 +1159,17 @@ export function pauseOrResumeTts(): void {
 }
 
 export function stepTts(delta: number): void {
+  if (_usingNativeEngine && _nativeModPromise) {
+    void _nativeModPromise
+      .then((m) => m.stepNativeTts(delta))
+      .then((snap) => {
+        if (_nativeModPromise) {
+          void _nativeModPromise.then((m) => applyNativeSnapshot(m, snap));
+        }
+      })
+      .catch(() => {});
+    return;
+  }
   if (_queue.length === 0) return;
   _runToken++;
   const token = _runToken;
@@ -867,6 +1183,10 @@ export function stepTts(delta: number): void {
 export function setTtsRate(rate: number): void {
   const clamped = Math.max(0.6, Math.min(2.0, Number(rate.toFixed(2))));
   ttsState.update((s) => ({ ...s, rate: clamped }));
+  if (_usingNativeEngine && _nativeModPromise && (get(ttsState).playing || get(ttsState).paused)) {
+    void _nativeModPromise.then((m) => m.setNativeTtsRate(clamped)).catch(() => {});
+    return;
+  }
   if (get(ttsState).playing && _queue.length > 0) {
     stepTts(0);
   }
@@ -888,6 +1208,8 @@ export function stopTts(opts?: { preserveBreakpoint?: boolean }): void {
   _queue = [];
   _cursor = 0;
   _usingAiEngine = false;
+  _usingNativeEngine = false;
+  _nativePlan = null;
   ttsState.update((s) => ({
     ...s,
     playing: false,

@@ -1,0 +1,188 @@
+name: Build iOS IPA
+
+# 免本机 macOS / Xcode：支持一键手动触发云端构建 iOS ARM64 IPA（默认免证书侧载版，配置 Secrets 后可出已签名包并直传 TestFlight）
+on:
+  workflow_dispatch:
+    inputs:
+      export_method:
+        description: "导出方式（unsigned-sideload 免证书侧载 / app-store-connect / release-testing / debugging）"
+        type: choice
+        default: unsigned-sideload
+        options:
+          - unsigned-sideload
+          - app-store-connect
+          - release-testing
+          - debugging
+      app_store_strict_ats:
+        description: "启用 App Store 严格 ATS 模式（仅开启 NSAllowsLocalNetworking，禁用全局 HTTP 明文）"
+        type: boolean
+        default: false
+      upload_testflight:
+        description: "签名构建完成后自动上传至 TestFlight（需配置 App Store Connect API Key）"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  ios-arm64:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ios-arm64
+
+      - name: Ensure xcodegen is installed
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodebuild -version
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Initialize Tauri iOS project
+        run: |
+          if [ ! -d "src-tauri/gen/apple" ]; then
+            pnpm tauri ios init --ci
+          fi
+
+      - name: Patch iOS Info.plist & PrivacyInfo.xcprivacy
+        env:
+          STRICT_ATS: ${{ inputs.app_store_strict_ats }}
+        run: |
+          if [ "$STRICT_ATS" = "true" ]; then
+            node scripts/patch-mobile-gen.mjs --app-store
+          else
+            node scripts/patch-mobile-gen.mjs
+          fi
+
+      - name: Build signed IPA (when Apple signing secrets are configured)
+        id: signed_build
+        env:
+          EXPORT_METHOD: ${{ inputs.export_method }}
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+        run: |
+          HAS_CERT=false
+          HAS_API_KEY=false
+          if [ -n "$APPLE_CERTIFICATE_BASE64" ] && [ -n "$APPLE_CERTIFICATE_PASSWORD" ] && [ -n "$APPLE_PROVISIONING_PROFILE_BASE64" ] && [ -n "$APPLE_DEVELOPMENT_TEAM" ]; then
+            HAS_CERT=true
+          fi
+          if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY_P8_BASE64" ] && [ -n "$APPLE_DEVELOPMENT_TEAM" ]; then
+            HAS_API_KEY=true
+          fi
+
+          if [ "$EXPORT_METHOD" = "unsigned-sideload" ] || { [ "$HAS_CERT" = "false" ] && [ "$HAS_API_KEY" = "false" ]; }; then
+            echo "mode=unsigned" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$HAS_CERT" = "true" ]; then
+            CERT_PATH="$RUNNER_TEMP/build_cert.p12"
+            PP_PATH="$RUNNER_TEMP/build_profile.mobileprovision"
+            KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+            KEYCHAIN_PASS="$(uuidgen)"
+
+            echo "$APPLE_CERTIFICATE_BASE64" | base64 --decode > "$CERT_PATH"
+            echo "$APPLE_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PP_PATH"
+
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH"
+
+            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+            PROFILE_UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" /dev/stdin <<< "$(security cms -D -i "$PP_PATH")")
+            cp "$PP_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+          fi
+
+          if [ "$HAS_API_KEY" = "true" ]; then
+            mkdir -p "$RUNNER_TEMP/private_keys"
+            echo "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/private_keys/AuthKey_${APPLE_API_KEY}.p8"
+            export API_PRIVATE_KEYS_DIR="$RUNNER_TEMP/private_keys"
+          fi
+
+          pnpm tauri ios build --export-method "$EXPORT_METHOD" --target aarch64 --ci
+
+          IPA_SRC=$(find src-tauri/gen/apple/build -name "*.ipa" | head -n 1)
+          test -n "$IPA_SRC"
+          cp "$IPA_SRC" vsmreader_ios_arm64.ipa
+          ls -lh vsmreader_ios_arm64.ipa
+          echo "mode=signed" >> "$GITHUB_OUTPUT"
+          echo "ipa_path=vsmreader_ios_arm64.ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Build unsigned sideload IPA (AltStore / SideStore / Sideloadly)
+        id: unsigned_build
+        if: steps.signed_build.outputs.mode == 'unsigned'
+        run: |
+          pnpm tauri ios build --target aarch64 --no-sign --ci
+
+          EXISTING_IPA=$(find src-tauri/gen/apple/build -name "*.ipa" | head -n 1 || true)
+          if [ -n "$EXISTING_IPA" ]; then
+            cp "$EXISTING_IPA" vsmreader_ios_arm64_unsigned.ipa
+          else
+            APP_PATH=$(find src-tauri/gen/apple/build -name "*.app" -maxdepth 6 | head -n 1)
+            if [ -z "$APP_PATH" ]; then
+              echo "No .ipa or .app found under src-tauri/gen/apple/build" >&2
+              find src-tauri/gen/apple/build -maxdepth 5 || true
+              exit 1
+            fi
+            rm -rf "$RUNNER_TEMP/Payload"
+            mkdir -p "$RUNNER_TEMP/Payload"
+            cp -R "$APP_PATH" "$RUNNER_TEMP/Payload/"
+            APP_NAME=$(basename "$APP_PATH")
+            # 临时 ad-hoc 签名以保留可执行结构，供侧载工具重签安装
+            codesign --force --deep --sign - "$RUNNER_TEMP/Payload/$APP_NAME"
+            (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/vsmreader_ios_arm64_unsigned.ipa" Payload)
+          fi
+
+          ls -lh vsmreader_ios_arm64_unsigned.ipa
+          echo "ipa_path=vsmreader_ios_arm64_unsigned.ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Upload to TestFlight (optional)
+        if: inputs.upload_testflight == true && steps.signed_build.outputs.mode == 'signed'
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+        run: |
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          echo "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$HOME/.appstoreconnect/private_keys/AuthKey_${APPLE_API_KEY}.p8"
+          xcrun altool --upload-app \
+            -f vsmreader_ios_arm64.ipa \
+            -t ios \
+            --apiKey "$APPLE_API_KEY" \
+            --apiIssuer "$APPLE_API_ISSUER"
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsmreader-ios-arm64
+          path: ${{ steps.signed_build.outputs.ipa_path || steps.unsigned_build.outputs.ipa_path }}
+          retention-days: 30

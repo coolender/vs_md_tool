@@ -1,0 +1,8 @@
+/target
+/.tauri
+/android/build
+/android/.tauri
+/android/.gradle
+/ios/.build
+/ios/Packages
+/ios/Package.resolved

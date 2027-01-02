@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-step"
+description = "Enables the step command without any pre-configured scope."
+commands.allow = ["step"]
+
+[[permission]]
+identifier = "deny-step"
+description = "Denies the step command without any pre-configured scope."
+commands.deny = ["step"]
