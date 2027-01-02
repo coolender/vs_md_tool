@@ -9,6 +9,20 @@
  */
 import { EditorView } from "@codemirror/view";
 import { EditorSelection, Transaction } from "@codemirror/state";
+import { syntaxTree } from "@codemirror/language";
+
+const HTML_CLIP_CANDIDATE_RE =
+  /<(?:table|thead|tbody|tr|td|th|h[1-6]|pre|ul|ol|blockquote|math|mjx-container|strong|b|em|i|mark|del|s|a)\b|class\s*=\s*["'][^"']*(?:katex|mathjax|mjx-|formula)[^"']*["']|data-(?:latex|tex|formula)\s*=|type\s*=\s*["']math\/tex/i;
+const CODE_NODE_NAMES = new Set(["FencedCode", "CodeBlock", "InlineCode", "CodeText"]);
+
+function isCursorInCodeNode(view: EditorView, pos: number): boolean {
+  let node: { name: string; parent: any } | null = syntaxTree(view.state).resolveInner(pos, -1);
+  while (node) {
+    if (CODE_NODE_NAMES.has(node.name)) return true;
+    node = node.parent;
+  }
+  return false;
+}
 
 /** 判断是否为图片扩展名 */
 function isImageName(name: string): boolean {
@@ -160,25 +174,72 @@ const pasteHandler = EditorView.domEventHandlers({
     }
 
     const text = e.clipboardData?.getData("text/plain") ?? "";
-    if (!text) return false;
-    // 仅当是 URL 时增强
-    if (!/^https?:\/\/\S+$/i.test(text.trim())) return false;
+    const html = e.clipboardData?.getData("text/html") ?? "";
+    const types = Array.from(e.clipboardData?.types ?? []);
 
-    const { from, to } = view.state.selection.main;
-    if (from === to) return false; // 无选区，走默认粘贴
+    // URL 包裹选区成链优先级高于 HTML 剪藏
+    if (text && /^https?:\/\/\S+$/i.test(text.trim())) {
+      const { from, to } = view.state.selection.main;
+      if (from !== to) {
+        const sel = view.state.sliceDoc(from, to);
+        if (!/^\[.*\]\(.*\)$/.test(sel)) {
+          e.preventDefault();
+          const insert = `[${sel}](${text.trim()})`;
+          view.dispatch(
+            view.state.update({
+              changes: { from, to, insert },
+              selection: EditorSelection.cursor(from + insert.length),
+              annotations: Transaction.userEvent.of("input.paste"),
+            }),
+          );
+          return true;
+        }
+      }
+      return false;
+    }
 
-    const sel = view.state.sliceDoc(from, to);
-    // 避免对已经是链接的选中重复包裹
-    if (/^\[.*\]\(.*\)$/.test(sel)) return false;
+    // 剪贴板 text/html 智能剪藏（按需动态 import，绝不污染首屏 modulepreload）
+    const isVsCodeCopy = types.some((t) => t.toLowerCase().includes("vscode-editor-data"));
+    if (
+      html &&
+      !isVsCodeCopy &&
+      HTML_CLIP_CANDIDATE_RE.test(html) &&
+      !isCursorInCodeNode(view, view.state.selection.main.from)
+    ) {
+      e.preventDefault();
+      const range = view.state.selection.main;
+      const from = range.from;
+      const to = range.to;
+      void import("./htmlClipPaste.ts")
+        .then(async (mod) => {
+          const insert = mod.shouldConvertClipboardHtml(html, text, types)
+            ? await mod.convertClipboardHtmlToMarkdown(html)
+            : text;
+          const finalText = insert || text;
+          if (!finalText) return;
+          view.dispatch(
+            view.state.update({
+              changes: { from, to, insert: finalText },
+              selection: EditorSelection.cursor(from + finalText.length),
+              annotations: Transaction.userEvent.of("input.paste"),
+            }),
+          );
+          view.focus();
+        })
+        .catch(() => {
+          if (!text) return;
+          view.dispatch(
+            view.state.update({
+              changes: { from, to, insert: text },
+              selection: EditorSelection.cursor(from + text.length),
+              annotations: Transaction.userEvent.of("input.paste"),
+            }),
+          );
+        });
+      return true;
+    }
 
-    e.preventDefault();
-    const insert = `[${sel}](${text.trim()})`;
-    view.dispatch(view.state.update({
-      changes: { from, to, insert },
-      selection: EditorSelection.cursor(from + insert.length),
-      annotations: Transaction.userEvent.of("input.paste"),
-    }));
-    return true;
+    return false;
   },
 });
 

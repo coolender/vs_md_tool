@@ -19,6 +19,7 @@
   import { extractOutline } from "../markdown/parser.ts";
   import { PERSONA_TEMPLATES } from "../persona/templates.ts";
   import { openPersonaStudio, toggleClozeMode, setElderCareMode } from "../persona/store.ts";
+  import { openTtsBar, pauseOrResumeTts, ttsState } from "../persona/ttsReader.ts";
   import { openPublishStudio } from "../monetize/profile.ts";
   import { openDocDiffWorkbench } from "../code/gitClient.ts";
   import { openBrainHub } from "../brain/store.ts";
@@ -158,6 +159,19 @@
         keywords: "graph brain vault doctor skill context redaction 图谱 知识库 脱敏",
         priority: 30,
         run: () => openBrainHub("graph"),
+      },
+      {
+        id: "cmd-tts-toggle",
+        category: "command",
+        icon: "🎧",
+        title: "开启 / 暂停全局沉浸听书（TTS）",
+        subtitle: "悬浮听书条 / 点哪读哪 / 跨章连播 / 睡眠定时 / 断点续听 / 可选 AI 语音",
+        keywords: "tts audio speech listen audiobook 听书 朗读 语音 睡眠定时 续听",
+        priority: 27,
+        run: () => {
+          openTtsBar();
+          if ($ttsState.playing || $ttsState.paused) pauseOrResumeTts();
+        },
       },
       {
         id: "cmd-brain-compiler",

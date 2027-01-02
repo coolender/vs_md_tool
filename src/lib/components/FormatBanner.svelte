@@ -6,6 +6,7 @@
     convertTabToEditableMarkdown,
     savePdfCompanionNote,
   } from "../formats/loader.ts";
+  import { openTtsBar } from "../persona/ttsReader.ts";
   import { basename } from "../utils.ts";
 
   let converting = false;
@@ -99,6 +100,12 @@
       >下一章 ›</button>
       <button
         type="button"
+        class="fb-btn"
+        on:click={openTtsBar}
+        title="打开全局悬浮听书条并朗读当前章（读完自动连播下一章）"
+      >🎧 听书</button>
+      <button
+        type="button"
         class="fb-btn primary"
         disabled={converting}
         on:click={() => handleConvert(false)}
@@ -120,6 +127,12 @@
       <span class="fb-hint">只读转换视图（保护原文件不被误覆盖）</span>
     </div>
     <div class="fb-controls">
+      <button
+        type="button"
+        class="fb-btn"
+        on:click={openTtsBar}
+        title="打开全局悬浮听书条朗读当前文档"
+      >🎧 听书</button>
       <button
         type="button"
         class="fb-btn primary"

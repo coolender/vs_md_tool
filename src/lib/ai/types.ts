@@ -84,6 +84,15 @@ export interface LinkedDirEntry {
   enabled: boolean;
 }
 
+export interface AiTtsConfig {
+  enabled: boolean; // 默认 false：关闭时零网络请求，完全走系统离线 Web Speech
+  baseUrl: string; // 留空则自动复用当前激活 AI Profile 的 baseUrl；也可独立填 http://127.0.0.1:8880/v1 等
+  apiKey: string; // 留空则自动复用当前激活 AI Profile 的 apiKey
+  model: string; // 默认 "tts-1"
+  voice: string; // 默认 "alloy"
+  responseFormat?: "mp3" | "wav" | "opus";
+}
+
 export interface AiConfig {
   enabled: boolean; // 默认 false：未启用时完全静默
   activeProfileId: string;
@@ -115,6 +124,8 @@ export interface AiConfig {
   pinnedSkills?: string[];
   /** 启动外部编程工具时是否默认使用只读分析模式（防误改/误删源码） */
   codingToolReadOnly?: boolean;
+  /** 可选 AI 拟人语音 TTS 配置（OpenAI 兼容 /v1/audio/speech，默认关闭零请求） */
+  tts?: AiTtsConfig;
 }
 
 export interface ExternalToolInfo {

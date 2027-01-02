@@ -14,8 +14,10 @@
  */
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, keymap } from "@codemirror/view";
 import { EditorSelection, RangeSetBuilder, Transaction } from "@codemirror/state";
-import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
+import { acceptCompletion, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { bracketMatching, syntaxTree } from "@codemirror/language";
+import { markdownAutocompletion } from "./completions.ts";
+import { navigateAndFormatTable } from "./tableHelper.ts";
 import {
   indentMore,
   indentLess,
@@ -405,16 +407,41 @@ const markHighlightPlugin = ViewPlugin.fromClass(
 
 /* ============================ 组合导出 ============================ */
 
+function runTableTab(view: EditorView, dir: 1 | -1): boolean {
+  const edit = navigateAndFormatTable(
+    view.state.doc.toString(),
+    view.state.selection.main.head,
+    dir,
+  );
+  if (!edit) return false;
+  view.dispatch(
+    view.state.update({
+      changes: { from: edit.from, to: edit.to, insert: edit.insert },
+      selection: EditorSelection.range(edit.anchor, edit.head),
+      scrollIntoView: true,
+      annotations: Transaction.userEvent.of("input"),
+    }),
+  );
+  return true;
+}
+
 /** Markdown 编辑增强全家桶：作为 extension 数组挂到 EditorView */
 export const markdownEnhancements = [
   closeBrackets(),
   bracketMatching(),
+  markdownAutocompletion,
   continueList,
   markHighlightPlugin,
   markdownShortcuts,
   keymap.of([
-    { key: "Tab", run: indentMore },
-    { key: "Shift-Tab", run: indentLess },
+    {
+      key: "Tab",
+      run: (v) => acceptCompletion(v) || runTableTab(v, 1) || indentMore(v),
+    },
+    {
+      key: "Shift-Tab",
+      run: (v) => runTableTab(v, -1) || indentLess(v),
+    },
     // 注释
     { key: "Mod-/", run: toggleMdComment },
     // 高亮标黄

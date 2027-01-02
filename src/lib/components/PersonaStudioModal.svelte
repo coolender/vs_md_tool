@@ -422,7 +422,7 @@
                     }
                   }}
                 >{$ttsState.playing ? "⏸ 暂停朗读" : $ttsState.paused ? "▶ 继续朗读" : "▶ 开始朗读当前文档"}</button>
-                <button type="button" class="pe-btn" on:click={stopTts}>⏹ 停止</button>
+                <button type="button" class="pe-btn" on:click={() => stopTts()}>⏹ 停止</button>
               </div>
             {/if}
           </div>

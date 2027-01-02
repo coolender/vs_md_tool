@@ -1,9 +1,23 @@
 import { writable, get } from "svelte/store";
+import { aiConfig } from "../ai/store.ts";
+import { activeBooks, switchBookChapter } from "../formats/bookStore.ts";
+import { isTauri } from "../tauri/fs.ts";
 
 export interface TtsSegment {
   index: number;
   text: string;
   domBlockIndex: number;
+}
+
+export type TtsSleepMode = "off" | "15m" | "30m" | "60m" | "chapter";
+
+export interface TtsBreakpointEntry {
+  docPath: string;
+  chapterIndex: number;
+  segmentIndex: number;
+  totalSegments: number;
+  snippet: string;
+  updatedAt: number;
 }
 
 export interface TtsState {
@@ -15,6 +29,26 @@ export interface TtsState {
   currentSegment: number;
   totalSegments: number;
   activeDomBlock: number;
+  currentText: string;
+  sleepMode: TtsSleepMode;
+  sleepRemainingSec: number;
+  engine: "web" | "ai";
+  loadingAudio: boolean;
+  error: string;
+  autoNextChapter: boolean;
+  docPath: string | null;
+  chapterIndex: number;
+  hasBreakpoint: boolean;
+}
+
+export interface StartTtsOptions {
+  rate?: number;
+  voiceURI?: string;
+  startSegment?: number;
+  resumeBreakpoint?: boolean;
+  tabId?: string;
+  docPath?: string | null;
+  chapterIndex?: number;
 }
 
 function isSpeechSupported(): boolean {
@@ -25,6 +59,16 @@ function isSpeechSupported(): boolean {
   );
 }
 
+function isAiTtsEnabled(): boolean {
+  try {
+    return Boolean(get(aiConfig).tts?.enabled);
+  } catch {
+    return false;
+  }
+}
+
+export const ttsBarVisible = writable<boolean>(false);
+
 export const ttsState = writable<TtsState>({
   supported: isSpeechSupported(),
   playing: false,
@@ -34,7 +78,19 @@ export const ttsState = writable<TtsState>({
   currentSegment: 0,
   totalSegments: 0,
   activeDomBlock: -1,
+  currentText: "",
+  sleepMode: "off",
+  sleepRemainingSec: 0,
+  engine: "web",
+  loadingAudio: false,
+  error: "",
+  autoNextChapter: true,
+  docPath: null,
+  chapterIndex: -1,
+  hasBreakpoint: false,
 });
+
+/* ============================ 文本清洗与分句 ============================ */
 
 const LATEX_WORDS: [RegExp, string][] = [
   [/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, "$1 除以 $2"],
@@ -146,25 +202,48 @@ export function extractSpeakableFromMarkdown(md: string): string[] {
   return out;
 }
 
+const SPEAKABLE_SELECTOR = "h1, h2, h3, h4, h5, h6, p, li, blockquote";
+
+function isExcludedSpeakable(el: HTMLElement): boolean {
+  if (
+    el.closest(".code-block") ||
+    el.closest(".mermaid") ||
+    el.closest("details.frontmatter") ||
+    el.closest(".footnotes")
+  ) {
+    return true;
+  }
+  if (el.tagName === "P" && el.parentElement?.tagName === "BLOCKQUOTE") return true;
+  if (el.tagName === "P" && el.parentElement?.tagName === "LI") return true;
+  return false;
+}
+
+/** 向上定位容器内可朗读段落元素（与 extractSpeakableFromContainer 口径完全一致） */
+export function findSpeakableBlock(
+  target: HTMLElement | null,
+  container: HTMLElement | null,
+): HTMLElement | null {
+  if (!target || !container || !container.contains(target)) return null;
+  let cur: HTMLElement | null = target;
+  while (cur && cur !== container) {
+    if (cur.matches(SPEAKABLE_SELECTOR) && !isExcludedSpeakable(cur)) {
+      const cleaned = cleanTextForSpeech(cur.textContent ?? "");
+      if (cleaned) return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
 /** 从已渲染的 prose 容器提取可朗读段落，并标记 data-tts-block 以实现逐段同步高亮 */
 export function extractSpeakableFromContainer(container: HTMLElement): TtsSegment[] {
   const segments: TtsSegment[] = [];
   container.querySelectorAll("[data-tts-block]").forEach((el) => el.removeAttribute("data-tts-block"));
-  const blocks = container.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6, p, li, blockquote");
+  const blocks = container.querySelectorAll<HTMLElement>(SPEAKABLE_SELECTOR);
   let domIdx = 0;
 
   blocks.forEach((el) => {
-    if (
-      el.closest(".code-block") ||
-      el.closest(".mermaid") ||
-      el.closest("details.frontmatter") ||
-      el.closest(".footnotes")
-    ) {
-      return;
-    }
-    // 跳过已被外层 blockquote 包含的内部 p，避免重复朗读
-    if (el.tagName === "P" && el.parentElement?.tagName === "BLOCKQUOTE") return;
-    if (el.tagName === "P" && el.parentElement?.tagName === "LI") return;
+    if (isExcludedSpeakable(el)) return;
     const raw = el.textContent ?? "";
     const cleaned = cleanTextForSpeech(raw);
     if (!cleaned) return;
@@ -182,10 +261,224 @@ export function extractSpeakableFromContainer(container: HTMLElement): TtsSegmen
   return segments;
 }
 
+/* ============================ 睡眠定时纯函数 ============================ */
+
+export function computeSleepDeadline(mode: TtsSleepMode, nowMs = Date.now()): number | null {
+  if (mode === "15m") return nowMs + 15 * 60 * 1000;
+  if (mode === "30m") return nowMs + 30 * 60 * 1000;
+  if (mode === "60m") return nowMs + 60 * 60 * 1000;
+  return null;
+}
+
+export function getSleepRemainingSec(deadlineMs: number | null, nowMs = Date.now()): number {
+  if (deadlineMs === null || !Number.isFinite(deadlineMs)) return 0;
+  return Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000));
+}
+
+export function formatSleepCountdown(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+/* ============================ 断点续听纯函数与持久化 ============================ */
+
+export function normalizeTtsDocKey(docPath: string): string {
+  return docPath.replace(/\\/g, "/").trim().toLowerCase();
+}
+
+export function upsertTtsBreakpoint(
+  map: Record<string, TtsBreakpointEntry>,
+  entry: TtsBreakpointEntry,
+  maxEntries = 200,
+): Record<string, TtsBreakpointEntry> {
+  if (!entry.docPath.trim()) return map;
+  const key = normalizeTtsDocKey(entry.docPath);
+  const next: Record<string, TtsBreakpointEntry> = {
+    ...map,
+    [key]: {
+      ...entry,
+      segmentIndex: Math.max(0, Math.floor(entry.segmentIndex)),
+      totalSegments: Math.max(0, Math.floor(entry.totalSegments)),
+      snippet: entry.snippet.slice(0, 80),
+      updatedAt: entry.updatedAt || Date.now(),
+    },
+  };
+  const keys = Object.keys(next);
+  if (keys.length > maxEntries) {
+    keys.sort((a, b) => (next[b].updatedAt ?? 0) - (next[a].updatedAt ?? 0));
+    const trimmed: Record<string, TtsBreakpointEntry> = {};
+    for (const k of keys.slice(0, maxEntries)) {
+      trimmed[k] = next[k];
+    }
+    return trimmed;
+  }
+  return next;
+}
+
+export function getTtsBreakpointFromMap(
+  map: Record<string, TtsBreakpointEntry>,
+  docPath: string | null | undefined,
+  chapterIndex = -1,
+): TtsBreakpointEntry | null {
+  if (!docPath || !docPath.trim()) return null;
+  const entry = map[normalizeTtsDocKey(docPath)];
+  if (!entry) return null;
+  if (chapterIndex >= 0 && entry.chapterIndex !== chapterIndex) return null;
+  if (entry.segmentIndex <= 0) return null;
+  return entry;
+}
+
+const TTS_PROGRESS_KEY = "vsmreader.tts_progress";
+let _progressCache: Record<string, TtsBreakpointEntry> = {};
+let _progressLoaded = false;
+let _progressLoadPromise: Promise<void> | null = null;
+let _progressSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function progressFilePath(): Promise<string | null> {
+  if (!isTauri) return null;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const dir = await invoke<string | null>("app_data_dir");
+    if (!dir) return null;
+    return dir.replace(/[\\/]+$/, "") + "/tts_progress.json";
+  } catch {
+    return null;
+  }
+}
+
+export async function ensureTtsProgressLoaded(): Promise<void> {
+  if (_progressLoaded) return;
+  if (_progressLoadPromise) return _progressLoadPromise;
+  _progressLoadPromise = (async () => {
+    try {
+      if (isTauri) {
+        const file = await progressFilePath();
+        if (file) {
+          const { invoke } = await import("@tauri-apps/api/core");
+          const raw = await invoke<string>("read_text_file", { path: file }).catch(() => "");
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object") {
+              _progressCache = parsed as Record<string, TtsBreakpointEntry>;
+            }
+          }
+        }
+      } else if (typeof localStorage !== "undefined") {
+        const raw = localStorage.getItem(TTS_PROGRESS_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") {
+            _progressCache = parsed as Record<string, TtsBreakpointEntry>;
+          }
+        }
+      }
+    } catch {
+      /* ignore */
+    } finally {
+      _progressLoaded = true;
+    }
+  })();
+  return _progressLoadPromise;
+}
+
+function scheduleSaveProgress(): void {
+  if (_progressSaveTimer) clearTimeout(_progressSaveTimer);
+  _progressSaveTimer = setTimeout(async () => {
+    _progressSaveTimer = null;
+    const payload = JSON.stringify(_progressCache, null, 2);
+    try {
+      if (isTauri) {
+        const file = await progressFilePath();
+        if (!file) return;
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("write_text_file", { path: file, content: payload });
+      } else if (typeof localStorage !== "undefined") {
+        localStorage.setItem(TTS_PROGRESS_KEY, payload);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, 400);
+}
+
+export function getSavedTtsBreakpoint(
+  docPath: string | null | undefined,
+  chapterIndex = -1,
+): TtsBreakpointEntry | null {
+  return getTtsBreakpointFromMap(_progressCache, docPath, chapterIndex);
+}
+
+function persistCurrentBreakpoint(overrideSegIndex?: number): void {
+  if (!_currentDocPath || _queue.length === 0) return;
+  const idx = Math.max(0, Math.min(_queue.length - 1, overrideSegIndex ?? _cursor));
+  const seg = _queue[idx];
+  _progressCache = upsertTtsBreakpoint(_progressCache, {
+    docPath: _currentDocPath,
+    chapterIndex: _currentChapterIndex,
+    segmentIndex: idx,
+    totalSegments: _queue.length,
+    snippet: seg?.text ?? "",
+    updatedAt: Date.now(),
+  });
+  scheduleSaveProgress();
+}
+
+/* ============================ 播放引擎运行时 ============================ */
+
 let _queue: TtsSegment[] = [];
 let _cursor = 0;
 let _stoppedByUser = true;
 let _runToken = 0;
+let _activeTabId = "";
+let _currentDocPath: string | null = null;
+let _currentChapterIndex = -1;
+let _lastContainer: HTMLElement | null = null;
+let _sleepDeadlineMs: number | null = null;
+let _sleepInterval: ReturnType<typeof setInterval> | null = null;
+let _pendingChapterWait: {
+  tabId: string;
+  targetChapter: number;
+  emptySkipsLeft: number;
+  timer: ReturnType<typeof setTimeout>;
+} | null = null;
+let _aiModPromise: Promise<typeof import("./aiTtsClient.ts")> | null = null;
+let _usingAiEngine = false;
+
+function loadAiTtsClient(): Promise<typeof import("./aiTtsClient.ts")> {
+  if (!_aiModPromise) {
+    _aiModPromise = import("./aiTtsClient.ts");
+  }
+  return _aiModPromise;
+}
+
+function clearPendingChapterWait(): void {
+  if (_pendingChapterWait) {
+    clearTimeout(_pendingChapterWait.timer);
+    _pendingChapterWait = null;
+  }
+}
+
+function clearSleepInterval(): void {
+  if (_sleepInterval) {
+    clearInterval(_sleepInterval);
+    _sleepInterval = null;
+  }
+}
+
+function cancelAllPlayback(): void {
+  if (isSpeechSupported()) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      /* ignore */
+    }
+  }
+  if (_aiModPromise) {
+    void _aiModPromise.then((m) => m.clearAiTtsBuffer()).catch(() => {});
+  }
+}
 
 export function listAvailableVoices(): SpeechSynthesisVoice[] {
   if (!isSpeechSupported()) return [];
@@ -198,14 +491,137 @@ export function listAvailableVoices(): SpeechSynthesisVoice[] {
   });
 }
 
-function speakCurrent(token: number) {
-  if (!isSpeechSupported() || token !== _runToken || _stoppedByUser) return;
-  if (_cursor < 0 || _cursor >= _queue.length) {
-    stopTts();
+export function openTtsBar(): void {
+  void ensureTtsProgressLoaded();
+  ttsBarVisible.set(true);
+}
+
+export function closeTtsBar(): void {
+  stopTts({ preserveBreakpoint: true });
+  ttsBarVisible.set(false);
+}
+
+export function setTtsAutoNextChapter(enabled: boolean): void {
+  ttsState.update((s) => ({ ...s, autoNextChapter: enabled }));
+}
+
+export function setTtsSleepTimer(mode: TtsSleepMode): void {
+  clearSleepInterval();
+  _sleepDeadlineMs = computeSleepDeadline(mode);
+  if (mode === "off" || mode === "chapter") {
+    ttsState.update((s) => ({
+      ...s,
+      sleepMode: mode,
+      sleepRemainingSec: 0,
+    }));
     return;
   }
-  const seg = _queue[_cursor];
+  ttsState.update((s) => ({
+    ...s,
+    sleepMode: mode,
+    sleepRemainingSec: getSleepRemainingSec(_sleepDeadlineMs),
+  }));
+  _sleepInterval = setInterval(() => {
+    const rem = getSleepRemainingSec(_sleepDeadlineMs);
+    if (rem <= 0) {
+      clearSleepInterval();
+      _sleepDeadlineMs = null;
+      stopTts({ preserveBreakpoint: true });
+      ttsState.update((s) => ({ ...s, sleepMode: "off", sleepRemainingSec: 0 }));
+      return;
+    }
+    ttsState.update((s) => ({ ...s, sleepRemainingSec: rem }));
+  }, 1000);
+}
+
+async function advanceToNextChapterOrStop(emptySkipsLeft = 3): Promise<void> {
   const st = get(ttsState);
+  if (st.sleepMode === "chapter") {
+    stopTts({ preserveBreakpoint: false });
+    ttsState.update((s) => ({ ...s, sleepMode: "off", sleepRemainingSec: 0 }));
+    return;
+  }
+  if (!st.autoNextChapter || !_activeTabId) {
+    stopTts({ preserveBreakpoint: false });
+    return;
+  }
+  const bk = get(activeBooks)[_activeTabId];
+  if (!bk || bk.chapterIndex + 1 >= bk.book.chapters.length) {
+    stopTts({ preserveBreakpoint: false });
+    return;
+  }
+
+  const nextIdx = bk.chapterIndex + 1;
+  clearPendingChapterWait();
+  const waitTabId = _activeTabId;
+  ttsState.update((s) => ({
+    ...s,
+    loadingAudio: true,
+    error: "",
+    currentText: `正在切换至第 ${nextIdx + 1} 章…`,
+  }));
+
+  const timer = setTimeout(() => {
+    if (
+      _pendingChapterWait &&
+      _pendingChapterWait.tabId === waitTabId &&
+      _pendingChapterWait.targetChapter === nextIdx
+    ) {
+      _pendingChapterWait = null;
+      stopTts({ preserveBreakpoint: true });
+    }
+  }, 4500);
+
+  _pendingChapterWait = {
+    tabId: waitTabId,
+    targetChapter: nextIdx,
+    emptySkipsLeft,
+    timer,
+  };
+
+  const ok = await switchBookChapter(waitTabId, nextIdx);
+  if (!ok) {
+    clearPendingChapterWait();
+    stopTts({ preserveBreakpoint: true });
+  }
+}
+
+/** 预览区每次渲染完成后调用，用于电子书跨章自动连播无缝衔接 */
+export function notifyPreviewRendered(tabId: string, container: HTMLElement): void {
+  _lastContainer = container;
+  const wait = _pendingChapterWait;
+  if (!wait || wait.tabId !== tabId || _stoppedByUser) return;
+  const bk = get(activeBooks)[tabId];
+  if (!bk || bk.chapterIndex !== wait.targetChapter) return;
+  clearPendingChapterWait();
+
+  const started = startTtsForContainer(container, {
+    tabId,
+    docPath: bk.path,
+    chapterIndex: bk.chapterIndex,
+    startSegment: 0,
+    resumeBreakpoint: false,
+  });
+  if (!started && wait.emptySkipsLeft > 0) {
+    void advanceToNextChapterOrStop(wait.emptySkipsLeft - 1);
+  } else if (!started) {
+    stopTts({ preserveBreakpoint: true });
+  }
+}
+
+function speakWithWebSpeech(token: number, seg: TtsSegment): void {
+  if (!isSpeechSupported()) {
+    ttsState.update((s) => ({
+      ...s,
+      playing: false,
+      paused: false,
+      loadingAudio: false,
+      error: "当前环境不支持 Web Speech 离线语音",
+    }));
+    return;
+  }
+  const st = get(ttsState);
+  _usingAiEngine = false;
   const utter = new SpeechSynthesisUtterance(seg.text);
   utter.rate = st.rate;
   utter.lang = /[\u4e00-\u9fff]/.test(seg.text) ? "zh-CN" : "en-US";
@@ -218,14 +634,18 @@ function speakCurrent(token: number) {
     ...s,
     playing: true,
     paused: false,
+    engine: "web",
+    loadingAudio: false,
     currentSegment: _cursor,
     totalSegments: _queue.length,
     activeDomBlock: seg.domBlockIndex,
+    currentText: seg.text,
   }));
 
   utter.onend = () => {
     if (token !== _runToken || _stoppedByUser) return;
     _cursor++;
+    persistCurrentBreakpoint();
     speakCurrent(token);
   };
   utter.onerror = () => {
@@ -237,51 +657,210 @@ function speakCurrent(token: number) {
   window.speechSynthesis.speak(utter);
 }
 
-export function startTtsForContainer(
-  container: HTMLElement | null,
-  opts?: { rate?: number; voiceURI?: string },
+function speakCurrent(token: number): void {
+  if (token !== _runToken || _stoppedByUser) return;
+  if (_cursor < 0 || _cursor >= _queue.length) {
+    void advanceToNextChapterOrStop();
+    return;
+  }
+  const seg = _queue[_cursor];
+  persistCurrentBreakpoint();
+
+  if (isAiTtsEnabled()) {
+    const st = get(ttsState);
+    _usingAiEngine = true;
+    ttsState.update((s) => ({
+      ...s,
+      playing: true,
+      paused: false,
+      engine: "ai",
+      loadingAudio: true,
+      error: "",
+      currentSegment: _cursor,
+      totalSegments: _queue.length,
+      activeDomBlock: seg.domBlockIndex,
+      currentText: seg.text,
+    }));
+    void loadAiTtsClient()
+      .then((mod) =>
+        mod.playAiTtsSegment({
+          queueTexts: _queue.map((q) => q.text),
+          index: _cursor,
+          rate: st.rate,
+          isStale: () => token !== _runToken || _stoppedByUser,
+          onStart: () => {
+            if (token !== _runToken || _stoppedByUser) return;
+            ttsState.update((s) => ({ ...s, loadingAudio: false, error: "" }));
+          },
+          onEnded: () => {
+            if (token !== _runToken || _stoppedByUser) return;
+            _cursor++;
+            persistCurrentBreakpoint();
+            speakCurrent(token);
+          },
+          onError: (err) => {
+            if (token !== _runToken || _stoppedByUser) return;
+            const msg = err instanceof Error ? err.message : String(err);
+            ttsState.update((s) => ({
+              ...s,
+              loadingAudio: false,
+              error: `AI 语音异常，已回退系统离线朗读：${msg.slice(0, 80)}`,
+            }));
+            speakWithWebSpeech(token, seg);
+          },
+        }),
+      )
+      .catch((err) => {
+        if (token !== _runToken || _stoppedByUser) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        ttsState.update((s) => ({
+          ...s,
+          loadingAudio: false,
+          error: `AI 语音模块加载失败，已回退系统朗读：${msg.slice(0, 80)}`,
+        }));
+        speakWithWebSpeech(token, seg);
+      });
+    return;
+  }
+
+  speakWithWebSpeech(token, seg);
+}
+
+function beginQueue(
+  segs: TtsSegment[],
+  startIndex: number,
+  opts?: StartTtsOptions,
 ): boolean {
-  if (!isSpeechSupported() || !container) return false;
-  const segs = extractSpeakableFromContainer(container);
   if (segs.length === 0) return false;
-  stopTts();
+  if (!isSpeechSupported() && !isAiTtsEnabled()) return false;
+
+  stopTts({ preserveBreakpoint: true });
   _runToken++;
   const token = _runToken;
   _stoppedByUser = false;
   _queue = segs;
-  _cursor = 0;
+  _cursor = Math.max(0, Math.min(segs.length - 1, startIndex));
+  _activeTabId = opts?.tabId ?? _activeTabId;
+  _currentDocPath = opts?.docPath !== undefined ? opts.docPath : _currentDocPath;
+  _currentChapterIndex = opts?.chapterIndex !== undefined ? opts.chapterIndex : _currentChapterIndex;
+
+  ttsBarVisible.set(true);
   ttsState.update((s) => ({
     ...s,
-    supported: true,
+    supported: isSpeechSupported() || isAiTtsEnabled(),
     rate: opts?.rate ?? s.rate,
     voiceURI: opts?.voiceURI ?? s.voiceURI,
     totalSegments: segs.length,
-    currentSegment: 0,
+    currentSegment: _cursor,
+    error: "",
+    docPath: _currentDocPath,
+    chapterIndex: _currentChapterIndex,
+    hasBreakpoint: _cursor > 0,
   }));
   speakCurrent(token);
   return true;
 }
 
+export function startTtsForContainer(
+  container: HTMLElement | null,
+  opts?: StartTtsOptions,
+): boolean {
+  if (!container) return false;
+  _lastContainer = container;
+  const segs = extractSpeakableFromContainer(container);
+  if (segs.length === 0) return false;
+
+  let startIdx = 0;
+  const docPath = opts?.docPath !== undefined ? opts.docPath : _currentDocPath;
+  const chIdx = opts?.chapterIndex !== undefined ? opts.chapterIndex : -1;
+  if (typeof opts?.startSegment === "number" && Number.isFinite(opts.startSegment)) {
+    startIdx = opts.startSegment;
+  } else if (opts?.resumeBreakpoint !== false && docPath) {
+    const bp = getSavedTtsBreakpoint(docPath, chIdx);
+    if (bp && bp.segmentIndex > 0 && bp.segmentIndex < segs.length) {
+      startIdx = bp.segmentIndex;
+    }
+  }
+  return beginQueue(segs, startIdx, { ...opts, docPath, chapterIndex: chIdx });
+}
+
+/** 点哪读哪：从指定段落元素开始朗读 */
+export function startTtsFromElement(
+  container: HTMLElement | null,
+  blockEl: HTMLElement | null,
+  opts?: StartTtsOptions,
+): boolean {
+  if (!container || !blockEl) return false;
+  _lastContainer = container;
+  const segs = extractSpeakableFromContainer(container);
+  if (segs.length === 0) return false;
+
+  const targetBlockAttr = blockEl.getAttribute("data-tts-block");
+  const domIdx = targetBlockAttr != null ? Number(targetBlockAttr) : -1;
+  const matchSeg = segs.find((s) => s.domBlockIndex === domIdx);
+  const startIdx = matchSeg ? matchSeg.index : 0;
+  return beginQueue(segs, startIdx, { ...opts, resumeBreakpoint: false, startSegment: startIdx });
+}
+
+/** 从头重读当前文档/章节 */
+export function restartTtsFromBeginning(container?: HTMLElement | null): boolean {
+  const target = container ?? _lastContainer;
+  if (target) {
+    return startTtsForContainer(target, {
+      tabId: _activeTabId,
+      docPath: _currentDocPath,
+      chapterIndex: _currentChapterIndex,
+      startSegment: 0,
+      resumeBreakpoint: false,
+    });
+  }
+  if (_queue.length > 0) {
+    _runToken++;
+    cancelAllPlayback();
+    _cursor = 0;
+    _stoppedByUser = false;
+    persistCurrentBreakpoint(0);
+    speakCurrent(_runToken);
+    return true;
+  }
+  return false;
+}
+
 export function pauseOrResumeTts(): void {
-  if (!isSpeechSupported()) return;
   const st = get(ttsState);
   if (!st.playing && !st.paused) return;
   if (st.paused) {
-    window.speechSynthesis.resume();
+    if (_usingAiEngine && _aiModPromise) {
+      void _aiModPromise.then(async (m) => {
+        const ok = await m.resumeAiTts();
+        if (!ok) {
+          _runToken++;
+          speakCurrent(_runToken);
+        }
+      });
+    } else if (isSpeechSupported()) {
+      window.speechSynthesis.resume();
+    }
     ttsState.update((s) => ({ ...s, playing: true, paused: false }));
   } else {
-    window.speechSynthesis.pause();
+    persistCurrentBreakpoint();
+    if (_usingAiEngine && _aiModPromise) {
+      void _aiModPromise.then((m) => m.pauseAiTts());
+    } else if (isSpeechSupported()) {
+      window.speechSynthesis.pause();
+    }
     ttsState.update((s) => ({ ...s, playing: false, paused: true }));
   }
 }
 
 export function stepTts(delta: number): void {
-  if (!isSpeechSupported() || _queue.length === 0) return;
+  if (_queue.length === 0) return;
   _runToken++;
   const token = _runToken;
-  window.speechSynthesis.cancel();
+  cancelAllPlayback();
   _cursor = Math.max(0, Math.min(_queue.length - 1, _cursor + delta));
   _stoppedByUser = false;
+  persistCurrentBreakpoint();
   speakCurrent(token);
 }
 
@@ -297,24 +876,27 @@ export function setTtsVoice(voiceURI: string): void {
   ttsState.update((s) => ({ ...s, voiceURI }));
 }
 
-export function stopTts(): void {
+export function stopTts(opts?: { preserveBreakpoint?: boolean }): void {
+  const preserve = opts?.preserveBreakpoint ?? true;
+  if (preserve && _queue.length > 0 && !_stoppedByUser) {
+    persistCurrentBreakpoint();
+  }
   _stoppedByUser = true;
   _runToken++;
+  clearPendingChapterWait();
+  cancelAllPlayback();
   _queue = [];
   _cursor = 0;
-  if (isSpeechSupported()) {
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      /* ignore */
-    }
-  }
+  _usingAiEngine = false;
   ttsState.update((s) => ({
     ...s,
     playing: false,
     paused: false,
+    loadingAudio: false,
     currentSegment: 0,
     totalSegments: 0,
     activeDomBlock: -1,
+    currentText: "",
+    hasBreakpoint: Boolean(getSavedTtsBreakpoint(_currentDocPath, _currentChapterIndex)),
   }));
 }

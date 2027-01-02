@@ -536,3 +536,76 @@ export function samePath(a: string, b: string): boolean {
 export function findTabByPath(path: string): Tab | undefined {
   return get(tabs).find((t) => t.path !== null && samePath(t.path, path));
 }
+
+function replacePathPrefix(fullPath: string, oldPrefix: string, newPrefix: string): string | null {
+  if (samePath(fullPath, oldPrefix)) return newPrefix;
+  const nf = fullPath.replace(/\\/g, "/");
+  const no = oldPrefix.replace(/\\/g, "/").replace(/\/+$/, "");
+  const isWin = /^[A-Za-z]:\//.test(nf) || /^[A-Za-z]:\//.test(no);
+  const cmpF = isWin ? nf.toLowerCase() : nf;
+  const cmpO = isWin ? no.toLowerCase() : no;
+  if (cmpF.startsWith(cmpO + "/")) {
+    const tail = fullPath.slice(no.length);
+    return `${newPrefix.replace(/[\\/]+$/, "")}${tail}`;
+  }
+  return null;
+}
+
+/** 文件或目录重命名后同步更新所有匹配的已打开标签路径与标题 */
+export function syncTabsAfterRename(oldPath: string, newPath: string): void {
+  tabs.update((list) =>
+    list.map((t) => {
+      if (!t.path) return t;
+      const updated = replacePathPrefix(t.path, oldPath, newPath);
+      if (!updated) return t;
+      const name = updated.split(/[\\/]/).pop() ?? updated;
+      return { ...t, path: updated, name };
+    }),
+  );
+}
+
+/** 文件或目录删除后：干净标签自动关闭，脏标签转为未保存草稿态防止丢稿 */
+export function syncTabsAfterDelete(deletedPath: string): void {
+  const list = get(tabs);
+  const removedIds: string[] = [];
+  const next: Tab[] = [];
+
+  for (const t of list) {
+    if (!t.path || !replacePathPrefix(t.path, deletedPath, "__deleted__")) {
+      next.push(t);
+      continue;
+    }
+    if (t.dirty) {
+      next.push({ ...t, path: null, dirty: true });
+    } else {
+      removedIds.push(t.id);
+    }
+  }
+
+  for (const id of removedIds) {
+    clearEditorState(id);
+    clearTabMode(id);
+    clearActiveHeading(id);
+    pruneNavTab(id);
+    cancelAutoSave(id);
+    void deleteDraft(id);
+    emitTabDisposed(id);
+  }
+
+  if (removedIds.length === 0) {
+    tabs.set(next);
+    return;
+  }
+
+  if (next.length === 0) {
+    const blank = createUntitled();
+    tabs.set([blank]);
+    activeId.set(blank.id);
+    return;
+  }
+
+  tabs.set(next);
+  if (removedIds.includes(get(activeId))) {
+    activeId.set(next[0].id);
+  }
+}

@@ -10,6 +10,7 @@ import type {
   AiSceneId,
   AiScopeMode,
   AiShortcuts,
+  AiTtsConfig,
   ChatMessage,
   ComposerDockMode,
   DiffProposal,
@@ -42,6 +43,15 @@ function createDefaultProfile(): AiProfile {
   };
 }
 
+export const DEFAULT_AI_TTS: AiTtsConfig = {
+  enabled: false,
+  baseUrl: "",
+  apiKey: "",
+  model: "tts-1",
+  voice: "alloy",
+  responseFormat: "mp3",
+};
+
 const DEFAULTS: AiConfig = {
   enabled: false, // 默认完全静默关闭
   activeProfileId: "default-deepseek",
@@ -72,6 +82,7 @@ const DEFAULTS: AiConfig = {
   activeScene: "auto",
   pinnedSkills: ["summary", "editDoc", "svgChart", "codeAgent"],
   codingToolReadOnly: true,
+  tts: { ...DEFAULT_AI_TTS },
 };
 
 function syncDomFlag(enabled: boolean) {
@@ -159,6 +170,23 @@ function mergeConfig(raw: Partial<AiConfig> | null | undefined): AiConfig {
         : undefined,
     aiToolsCollapsed: Boolean(raw?.aiToolsCollapsed),
     codingToolReadOnly: raw?.codingToolReadOnly ?? true,
+    tts: {
+      enabled: Boolean(raw?.tts?.enabled),
+      baseUrl: typeof raw?.tts?.baseUrl === "string" ? raw.tts.baseUrl : "",
+      apiKey: typeof raw?.tts?.apiKey === "string" ? raw.tts.apiKey : "",
+      model:
+        typeof raw?.tts?.model === "string" && raw.tts.model.trim()
+          ? raw.tts.model.trim()
+          : DEFAULT_AI_TTS.model,
+      voice:
+        typeof raw?.tts?.voice === "string" && raw.tts.voice.trim()
+          ? raw.tts.voice.trim()
+          : DEFAULT_AI_TTS.voice,
+      responseFormat:
+        raw?.tts?.responseFormat === "wav" || raw?.tts?.responseFormat === "opus"
+          ? raw.tts.responseFormat
+          : "mp3",
+    },
   };
 }
 

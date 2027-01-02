@@ -58,6 +58,8 @@ const zh: Dict = {
   "toolbar.slides.title": "进入 16:9 交互演示影院（提词器、激光笔、离线语音联播与导出独立 HTML）(Ctrl+Shift+Enter)",
   "toolbar.slides.export": "🎬 进入演示 / 导出幻灯片 (.slides.html)",
   "toolbar.palette.title": "打开全局全能指令面板 (Ctrl+Shift+P / F1)",
+  "toolbar.tts": "🎧",
+  "toolbar.tts.title": "打开/关闭全局悬浮听书条（支持点哪读哪、跨章连播、睡眠定时、断点续听与可选 AI 语音）",
   "toolbar.studio.open": "💰 创作者变现工坊 (Ctrl+Shift+M)",
   "toolbar.studio.cards": "📕 生成小红书 / 社交套图 (PNG)",
   "toolbar.studio.paywall": "🔒 知识付费试读截断",
@@ -169,6 +171,12 @@ const zh: Dict = {
   "filetree.empty": "空目录",
   "filetree.openFailed": "无法打开此文件。",
   "filetree.toggleCode": "显示/隐藏代码文件（点击用源码速览打开）",
+  "filetree.filter": "快速过滤文件名…",
+  "filetree.newNote": "新建笔记",
+  "filetree.newFolder": "新建文件夹",
+  "filetree.rename": "重命名",
+  "filetree.delete": "删除",
+  "filetree.refresh": "刷新目录树",
 
   // file watch
   "fileWatch.externalChanged": "磁盘上的文件已被外部修改：",
@@ -263,6 +271,8 @@ const en: Dict = {
   "toolbar.slides.title": "Open 16:9 Slide Deck Cinema (Teleprompter, Laser, Offline TTS & .slides.html Export) (Ctrl+Shift+Enter)",
   "toolbar.slides.export": "🎬 Present / Export Slides (.slides.html)",
   "toolbar.palette.title": "Open Omnibar Command Palette (Ctrl+Shift+P / F1)",
+  "toolbar.tts": "🎧",
+  "toolbar.tts.title": "Toggle floating TTS audiobook bar (click-to-read, auto next chapter, sleep timer, resume & optional AI voice)",
   "toolbar.studio.open": "💰 Creator Studio (Ctrl+Shift+M)",
   "toolbar.studio.cards": "📕 Export Social Card PNGs",
   "toolbar.studio.paywall": "🔒 Paid Column Paywall Split",
@@ -376,6 +386,12 @@ const en: Dict = {
   "filetree.empty": "Empty directory",
   "filetree.openFailed": "Cannot open this file.",
   "filetree.toggleCode": "Toggle code files (click to peek source)",
+  "filetree.filter": "Filter file names…",
+  "filetree.newNote": "New Note",
+  "filetree.newFolder": "New Folder",
+  "filetree.rename": "Rename",
+  "filetree.delete": "Delete",
+  "filetree.refresh": "Refresh tree",
 
   // file watch
   "fileWatch.externalChanged": "The file on disk has been modified externally:",

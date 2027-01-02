@@ -81,6 +81,8 @@
     personaStudioState,
     openPersonaStudio,
   } from "./lib/persona/store.ts";
+  import { ttsBarVisible, startTtsForContainer } from "./lib/persona/ttsReader.ts";
+  import { activeBooks } from "./lib/formats/bookStore.ts";
   import { brainHubState, openBrainHub } from "./lib/brain/store.ts";
   import { slideDeckState, openSlideDeck } from "./lib/deck/store.ts";
   import { commandPaletteState, openCommandPalette } from "./lib/command/store.ts";
@@ -588,6 +590,24 @@
   function resetSidebarWidth() {
     sidebarWidth = 260;
     updateSettings({ sidebarWidth: 260 });
+  }
+
+  async function startGlobalTts() {
+    if ($mode === "edit") {
+      mode.set($doc.readOnlySource ? "read" : "split");
+      await tick();
+      await new Promise((r) => setTimeout(r, 220));
+    }
+    const container = editorPaneRef?.getPreviewContainer?.() ?? null;
+    if (!container) return;
+    const id = get(activeId);
+    const bk = get(activeBooks)[id];
+    startTtsForContainer(container, {
+      tabId: id,
+      docPath: bk?.path ?? $doc.path,
+      chapterIndex: bk ? bk.chapterIndex : -1,
+      resumeBreakpoint: true,
+    });
   }
 
   async function handleOpen() {
@@ -1461,6 +1481,12 @@
         onExportHtml={handleExportHtml}
         onPrintPdf={() => void handlePrintPdf()}
       />
+    {/await}
+  {/if}
+
+  {#if $ttsBarVisible}
+    {#await import("./lib/components/TtsFloatingBar.svelte") then { default: TtsFloatingBar }}
+      <TtsFloatingBar onRequestStart={() => void startGlobalTts()} />
     {/await}
   {/if}
 </div>

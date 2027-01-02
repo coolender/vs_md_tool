@@ -32,6 +32,7 @@
   import { openBrainHub } from "../brain/store.ts";
   import { openSlideDeck } from "../deck/store.ts";
   import { openCommandPalette } from "../command/store.ts";
+  import { ttsBarVisible, ttsState, openTtsBar, closeTtsBar } from "../persona/ttsReader.ts";
   import AiSettingsSection from "../ai/AiSettingsSection.svelte";
   import Bookmarks from "./Bookmarks.svelte";
 
@@ -431,6 +432,14 @@
     <Bookmarks />
     <button
       type="button"
+      class="btn icon tts-toggle"
+      class:active={$ttsBarVisible || $ttsState.playing || $ttsState.paused}
+      on:click={() => ($ttsBarVisible ? closeTtsBar() : openTtsBar())}
+      title={tr("toolbar.tts.title")}
+      aria-label={tr("toolbar.tts.title")}
+    >{$t("toolbar.tts")}</button>
+    <button
+      type="button"
       class="btn icon"
       on:click={() => openCommandPalette("")}
       title={tr("toolbar.palette.title")}
@@ -624,6 +633,11 @@
     padding: 0;
     justify-content: center;
     font-size: 14.5px;
+  }
+  .btn.tts-toggle.active {
+    color: var(--accent);
+    background: var(--accent-soft);
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
   }
   .studio-btn {
     padding: 0 0.44rem;

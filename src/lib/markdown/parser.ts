@@ -46,6 +46,11 @@ const LANGS = [
   "diff",
 ];
 
+/** 是否已完成 Shiki Highlighter 初始化（供渲染管线避免二次全量 DOM 赋值） */
+export function isHighlighterReady(): boolean {
+  return highlighter !== null;
+}
+
 /** 创建 Shiki highlighter（仅一次）。用 createHighlighter 自动选 JS 引擎，免 WASM。 */
 export async function ensureHighlighter(): Promise<Highlighter> {
   if (highlighter) return highlighter;
@@ -163,6 +168,8 @@ const LINE_TOKEN_TYPES = new Set([
   "heading_open",
   "paragraph_open",
   "blockquote_open",
+  "bullet_list_open",
+  "ordered_list_open",
   "list_item_open",
   "table_open",
   "hr",

@@ -1435,6 +1435,135 @@ fn parse_sse_complete_text(raw: &str) -> Result<Option<String>, String> {
     }
 }
 
+pub fn normalize_speech_endpoint(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "https://api.openai.com/v1/audio/speech".to_string();
+    }
+    if trimmed.ends_with("/audio/speech") {
+        return trimmed.to_string();
+    }
+    for suffix in ["/chat/completions", "/messages", "/responses"] {
+        if let Some(prefix) = trimmed.strip_suffix(suffix) {
+            return format!("{prefix}/audio/speech");
+        }
+    }
+    if trimmed.ends_with("/v1")
+        || trimmed.ends_with("/v4")
+        || trimmed.ends_with("/openai")
+        || trimmed.ends_with("/compatible-mode/v1")
+    {
+        return format!("{trimmed}/audio/speech");
+    }
+    format!("{trimmed}/v1/audio/speech")
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSpeechRequest {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub voice: String,
+    pub input: String,
+    pub speed: Option<f32>,
+    pub response_format: Option<String>,
+    pub proxy_url: Option<String>,
+    pub live_source: Option<String>,
+}
+
+#[tauri::command]
+pub async fn ai_tts_speech(req: AiSpeechRequest) -> Result<tauri::ipc::Response, String> {
+    let input = req.input.trim();
+    if input.is_empty() {
+        return Err("朗读文本为空".to_string());
+    }
+
+    let ls = req
+        .live_source
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let (base_url, api_key) = if req.base_url.trim().is_empty() && (ls == "claude" || ls == "codex")
+    {
+        let eff = resolve_effective_params(
+            &req.base_url,
+            &req.api_key,
+            &req.model,
+            None,
+            None,
+            req.live_source.as_deref(),
+        )?;
+        (eff.base_url, eff.api_key)
+    } else {
+        (req.base_url.clone(), req.api_key.clone())
+    };
+
+    let endpoint = normalize_speech_endpoint(&base_url);
+    let client = build_client(&endpoint, req.proxy_url.as_deref(), 45)?;
+
+    let model = if req.model.trim().is_empty() {
+        "tts-1"
+    } else {
+        req.model.trim()
+    };
+    let voice = if req.voice.trim().is_empty() {
+        "alloy"
+    } else {
+        req.voice.trim()
+    };
+    let format = match req
+        .response_format
+        .as_deref()
+        .unwrap_or("mp3")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "wav" => "wav",
+        "opus" => "opus",
+        _ => "mp3",
+    };
+
+    let mut body = json!({
+        "model": model,
+        "input": input,
+        "voice": voice,
+        "response_format": format,
+    });
+    if let Some(speed) = req.speed {
+        if speed.is_finite() {
+            body["speed"] = json!(speed.clamp(0.25, 4.0));
+        }
+    }
+
+    let mut builder = client.post(&endpoint).json(&body);
+    let key = api_key.trim();
+    if !key.is_empty() {
+        builder = builder.header("Authorization", format!("Bearer {key}"));
+    }
+
+    let resp = builder
+        .send()
+        .await
+        .map_err(|e| format!("TTS 请求失败: {e}"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        let err_text = resp.text().await.unwrap_or_default();
+        let short: String = err_text.chars().take(300).collect();
+        return Err(format!("TTS HTTP {status}: {short}"));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("读取 TTS 音频流失败: {e}"))?;
+    if bytes.is_empty() {
+        return Err("TTS 返回了空音频数据".to_string());
+    }
+    Ok(tauri::ipc::Response::new(bytes.to_vec()))
+}
+
 #[tauri::command]
 pub async fn ai_chat_complete(req: AiCompleteRequest) -> Result<String, String> {
     let eff = resolve_effective_params(
@@ -1553,6 +1682,34 @@ mod tests {
         assert_eq!(
             normalize_chat_endpoint("https://api.deepseek.com"),
             "https://api.deepseek.com/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn speech_endpoint_normalization_handles_compatible_urls() {
+        assert_eq!(
+            normalize_speech_endpoint(""),
+            "https://api.openai.com/v1/audio/speech"
+        );
+        assert_eq!(
+            normalize_speech_endpoint("https://api.siliconflow.cn/v1"),
+            "https://api.siliconflow.cn/v1/audio/speech"
+        );
+        assert_eq!(
+            normalize_speech_endpoint("http://127.0.0.1:8880"),
+            "http://127.0.0.1:8880/v1/audio/speech"
+        );
+        assert_eq!(
+            normalize_speech_endpoint("http://127.0.0.1:8880/v1/audio/speech"),
+            "http://127.0.0.1:8880/v1/audio/speech"
+        );
+        assert_eq!(
+            normalize_speech_endpoint("https://api.example.com/v1/chat/completions"),
+            "https://api.example.com/v1/audio/speech"
+        );
+        assert_eq!(
+            normalize_speech_endpoint("https://api.example.com/v1/messages/"),
+            "https://api.example.com/v1/audio/speech"
         );
     }
 

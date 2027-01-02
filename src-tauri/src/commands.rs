@@ -336,6 +336,7 @@ pub fn file_size(path: String) -> Option<u64> {
 /// 注意：移动端（Android/iOS）沙盒限制，只能列出 App 私有目录；
 /// 用户共享存储需走 SAF，此命令在移动端仅用于 App 私有目录浏览。
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DirEntry {
     pub name: String,
     pub is_dir: bool,
@@ -390,6 +391,121 @@ pub fn delete_file(path: String) -> bool {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
         Err(_) => false,
     }
+}
+
+pub(crate) fn create_dir_entry_at(path: &Path) -> Result<String, String> {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err("目录路径不能为空".to_string());
+    }
+    if path.exists() {
+        return Err("目标名称已存在".to_string());
+    }
+    fs::create_dir_all(path).map_err(|e| format!("创建文件夹失败: {e}"))?;
+    Ok(raw.into_owned())
+}
+
+#[tauri::command]
+pub fn create_dir_entry(path: String) -> Result<String, String> {
+    create_dir_entry_at(Path::new(&path))
+}
+
+pub(crate) fn create_note_file_at(path: &Path, content: Option<&str>) -> Result<String, String> {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err("文件路径不能为空".to_string());
+    }
+    if path.exists() {
+        return Err("同名文件已存在，请换一个名称".to_string());
+    }
+    let body = match content {
+        Some(c) => c.to_string(),
+        None => {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("新笔记");
+            format!("# {stem}\n\n")
+        }
+    };
+    write_file_atomic(path, body.as_bytes())?;
+    Ok(raw.into_owned())
+}
+
+#[tauri::command]
+pub fn create_note_file(path: String, content: Option<String>) -> Result<String, String> {
+    create_note_file_at(Path::new(&path), content.as_deref())
+}
+
+fn is_case_only_rename(old_path: &Path, new_path: &Path) -> bool {
+    let o = old_path.to_string_lossy().replace('\\', "/");
+    let n = new_path.to_string_lossy().replace('\\', "/");
+    o != n && o.eq_ignore_ascii_case(&n)
+}
+
+pub(crate) fn rename_fs_entry_at(old_path: &Path, new_path: &Path) -> Result<String, String> {
+    let new_raw = new_path.to_string_lossy();
+    if old_path.to_string_lossy().trim().is_empty() || new_raw.trim().is_empty() {
+        return Err("路径不能为空".to_string());
+    }
+    if !old_path.exists() {
+        return Err("原文件或文件夹不存在".to_string());
+    }
+    if old_path == new_path {
+        return Ok(new_raw.into_owned());
+    }
+    if new_path.exists() && !is_case_only_rename(old_path, new_path) {
+        return Err("目标名称已存在，已阻止覆盖".to_string());
+    }
+    if let Some(parent) = new_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
+    }
+    fs::rename(old_path, new_path).map_err(|e| format!("重命名失败: {e}"))?;
+    Ok(new_raw.into_owned())
+}
+
+#[tauri::command]
+pub fn rename_fs_entry(old_path: String, new_path: String) -> Result<String, String> {
+    rename_fs_entry_at(Path::new(&old_path), Path::new(&new_path))
+}
+
+fn is_filesystem_root(path: &Path) -> bool {
+    if path.parent().is_none() {
+        return true;
+    }
+    use std::path::Component;
+    let mut comps = path.components();
+    match (comps.next(), comps.next(), comps.next()) {
+        (Some(Component::RootDir), None, None) => true,
+        (Some(Component::Prefix(_)), None, None) => true,
+        (Some(Component::Prefix(_)), Some(Component::RootDir), None) => true,
+        _ => false,
+    }
+}
+
+pub(crate) fn delete_fs_entry_at(path: &Path) -> Result<bool, String> {
+    if path.to_string_lossy().trim().is_empty() {
+        return Err("路径不能为空".to_string());
+    }
+    if is_filesystem_root(path) {
+        return Err("拒绝删除根目录".to_string());
+    }
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(format!("读取目标信息失败: {e}")),
+    };
+    if meta.is_dir() && !meta.file_type().is_symlink() {
+        fs::remove_dir_all(path).map_err(|e| format!("删除文件夹失败: {e}"))?;
+    } else {
+        fs::remove_file(path).map_err(|e| format!("删除文件失败: {e}"))?;
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn delete_fs_entry(path: String) -> Result<bool, String> {
+    delete_fs_entry_at(Path::new(&path))
 }
 
 /// 取当前文档所在目录（用于图片保存位置、文件树根）。
@@ -700,6 +816,48 @@ mod tests {
         let got = read_binary_file_bytes(&p, Some(64)).unwrap();
         assert_eq!(got, b"\x00\x01\x02\xffBOOKMOBI");
         assert!(read_binary_file_bytes(&p, Some(4)).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn fs_tree_ops_create_rename_delete_and_guard_overwrites() {
+        let tmp = std::env::temp_dir().join("vsmreader_tree_ops_test");
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let sub = tmp.join("notes");
+        create_dir_entry_at(&sub).unwrap();
+        assert!(sub.is_dir());
+        assert!(create_dir_entry_at(&sub).is_err());
+
+        let note_a = sub.join("alpha.md");
+        create_note_file_at(&note_a, None).unwrap();
+        assert_eq!(fs::read_to_string(&note_a).unwrap(), "# alpha\n\n");
+        // Reject overwrite
+        assert!(create_note_file_at(&note_a, Some("overwrite")).is_err());
+
+        let note_b = sub.join("beta.md");
+        create_note_file_at(&note_b, Some("keep")).unwrap();
+        // Rename onto existing target must fail
+        assert!(rename_fs_entry_at(&note_a, &note_b).is_err());
+
+        let note_c = sub.join("gamma.md");
+        rename_fs_entry_at(&note_a, &note_c).unwrap();
+        assert!(!note_a.exists());
+        assert!(note_c.exists());
+
+        // Delete file & directory
+        assert!(delete_fs_entry_at(&note_c).unwrap());
+        assert!(!note_c.exists());
+        assert!(delete_fs_entry_at(&sub).unwrap());
+        assert!(!sub.exists());
+
+        // Refuse filesystem root deletion
+        #[cfg(windows)]
+        assert!(delete_fs_entry_at(Path::new("C:\\")).is_err());
+        #[cfg(not(windows))]
+        assert!(delete_fs_entry_at(Path::new("/")).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
     }

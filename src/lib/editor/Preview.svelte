@@ -28,11 +28,13 @@
   } from "../persona/store.ts";
   import {
     ttsState,
+    openTtsBar,
     startTtsForContainer,
+    startTtsFromElement,
+    findSpeakableBlock,
+    notifyPreviewRendered,
     pauseOrResumeTts,
-    stepTts,
     stopTts,
-    setTtsRate,
   } from "../persona/ttsReader.ts";
   import { completeAiChat, stripCodeFence } from "../ai/client.ts";
   import { buildMermaidFixPrompt, buildMermaidEditPrompt } from "../ai/presets.ts";
@@ -130,6 +132,10 @@
   let lastClozeRevealAll = false;
   let lastTtsBlock = -1;
   let mermaidFixing = false;
+  let hoveredSpeakBlock: HTMLElement | null = null;
+  let ttsHoverTop = 0;
+  let ttsHoverLeft = 0;
+  let ttsCtxMenu: { x: number; y: number; blockEl: HTMLElement; selText: string } | null = null;
 
   function syncClozeMarks(forceRevealFlag?: boolean) {
     if (!container) return;
@@ -187,7 +193,7 @@
     return i > 0 ? path.slice(0, i) : i === 0 && path.startsWith("/") ? "/" : null;
   }
 
-  const schedule = debounce(async (src: string) => {
+  const runRender = async (src: string) => {
     if (!container) return;
     const t = ++token;
     try {
@@ -253,6 +259,9 @@
       clearReadingOverlays(container);
     }
 
+    // 通知 TTS 引擎当前标签已渲染完毕（电子书跨章自动连播衔接）
+    notifyPreviewRendered(tabId, container);
+
     // 若有待跳转锚点，优先滚动到锚点；否则恢复保存的滚动位置
     if (pendingAnchor) {
       const anchor = pendingAnchor;
@@ -278,7 +287,15 @@
         if (scrollEl) scrollEl.scrollTop = s;
       });
     }
-  }, 180);
+  };
+
+  // 大文档自适应防抖：常规文档 180ms，超过 150 KB 放宽至 260ms 减少连续击键重排
+  const scheduleNormal = debounce(runRender, 180);
+  const scheduleLarge = debounce(runRender, 260);
+  function schedule(src: string) {
+    if (src.length > 150_000) scheduleLarge(src);
+    else scheduleNormal(src);
+  }
 
   // 源码或标签变化 -> 重新渲染并处理滚动/锚点恢复
   $: if (container && source !== undefined) {
@@ -315,7 +332,9 @@
   // 切标签：存出旧标签滚动位置，新标签渲染后恢复（未访问过的新标签归零）
   $: if (scrollEl && tabId !== lastTabId) {
     if (lastTabId) previewScrollTops.set(lastTabId, scrollEl.scrollTop);
-    if ($ttsState.playing || $ttsState.paused) stopTts();
+    if ($ttsState.playing || $ttsState.paused) stopTts({ preserveBreakpoint: true });
+    hoveredSpeakBlock = null;
+    ttsCtxMenu = null;
     lastTabId = tabId;
     pendingRestore = pendingAnchor ? null : (previewScrollTops.get(tabId) ?? 0);
   }
@@ -748,6 +767,54 @@
     void openLocalLink(href);
   }
 
+  function getTtsContext() {
+    const bk = get(activeBooks)[tabId];
+    return {
+      tabId,
+      docPath: bk?.path ?? $doc.path,
+      chapterIndex: bk ? bk.chapterIndex : -1,
+    };
+  }
+
+  function handlePreviewPointerMove(e: PointerEvent) {
+    if (!container || !scrollEl) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest(".tts-para-hover-btn, .tts-ctx-menu")) return;
+    const blk = findSpeakableBlock(target, container);
+    if (!blk) {
+      hoveredSpeakBlock = null;
+      return;
+    }
+    if (blk === hoveredSpeakBlock) return;
+    hoveredSpeakBlock = blk;
+    const scrollRect = scrollEl.getBoundingClientRect();
+    const blkRect = blk.getBoundingClientRect();
+    ttsHoverTop = Math.max(4, Math.round(blkRect.top - scrollRect.top + scrollEl.scrollTop));
+    ttsHoverLeft = Math.max(2, Math.round(blkRect.left - scrollRect.left + scrollEl.scrollLeft - 24));
+  }
+
+  function handlePreviewPointerLeave() {
+    hoveredSpeakBlock = null;
+  }
+
+  function handlePreviewContextMenu(e: MouseEvent) {
+    if (e.shiftKey || !container) return;
+    const blk = findSpeakableBlock(e.target as HTMLElement | null, container);
+    if (!blk) return;
+    e.preventDefault();
+    const selText = window.getSelection()?.toString() ?? "";
+    const x = Math.min(window.innerWidth - 168, Math.max(8, e.clientX));
+    const y = Math.min(window.innerHeight - 96, Math.max(8, e.clientY));
+    ttsCtxMenu = { x, y, blockEl: blk, selText };
+  }
+
+  function startFromBlock(blk: HTMLElement | null) {
+    if (!container || !blk) return;
+    ttsCtxMenu = null;
+    openTtsBar();
+    startTtsFromElement(container, blk, getTtsContext());
+  }
+
   function handleAuxClick(e: MouseEvent) {
     const a = (e.target as HTMLElement)?.closest("a") as HTMLAnchorElement | null;
     if (e.button === 1 && a) {
@@ -953,11 +1020,13 @@
     io?.disconnect();
     io = null;
     if (scrollRaf !== null) cancelAnimationFrame(scrollRaf);
-    if ($ttsState.playing || $ttsState.paused) stopTts();
+    if ($ttsState.playing || $ttsState.paused) stopTts({ preserveBreakpoint: true });
     // 卸载前存出当前标签滚动位置
     if (lastTabId && scrollEl) previewScrollTops.set(lastTabId, scrollEl.scrollTop);
   });
 </script>
+
+<svelte:window on:click={() => { if (ttsCtxMenu) ttsCtxMenu = null; }} />
 
 <!-- svelte-ignore a11y-no-static-element-interactions, a11y-click-events-have-key-events -->
 <div
@@ -968,6 +1037,9 @@
   on:scroll={onPreviewScroll}
   on:click={handlePreviewClick}
   on:auxclick={handleAuxClick}
+  on:pointermove={handlePreviewPointerMove}
+  on:pointerleave={handlePreviewPointerLeave}
+  on:contextmenu={handlePreviewContextMenu}
 >
   <div class="read-progress-track" aria-hidden="true">
     <div class="read-progress-fill" style="transform: scaleX({readProgress})"></div>
@@ -978,23 +1050,22 @@
     {container}
     onClose={() => (findOpen = false)}
   />
-  {#if $elderCareMode || $clozeMode.active || $ttsState.playing || $ttsState.paused}
+  {#if $elderCareMode || $clozeMode.active}
     <div class="study-care-bar" on:click|stopPropagation>
       {#if $elderCareMode}
         <div class="scb-group">
           <span class="scb-label">👓 长辈关怀 ({$elderFontSize}px)</span>
           <button type="button" class="xr-btn" on:click={() => setElderFontSize($elderFontSize - 2)}>字小 A−</button>
           <button type="button" class="xr-btn" on:click={() => setElderFontSize($elderFontSize + 2)}>字大 A+</button>
-          {#if $ttsState.supported}
-            <button
-              type="button"
-              class="xr-btn"
-              on:click={() => {
-                if ($ttsState.playing || $ttsState.paused) pauseOrResumeTts();
-                else startTtsForContainer(container);
-              }}
-            >{$ttsState.playing ? "⏸ 暂停朗读" : "🔊 朗读全文"}</button>
-          {/if}
+          <button
+            type="button"
+            class="xr-btn"
+            on:click={() => {
+              openTtsBar();
+              if ($ttsState.playing || $ttsState.paused) pauseOrResumeTts();
+              else startTtsForContainer(container, getTtsContext());
+            }}
+          >{$ttsState.playing ? "⏸ 暂停朗读" : "🔊 朗读全文"}</button>
           <button type="button" class="xr-btn" on:click={printLargeElder}>🖨️ 大字打印</button>
           <button type="button" class="xr-btn" on:click={() => setElderCareMode(false)}>退出</button>
         </div>
@@ -1011,26 +1082,6 @@
           <button type="button" class="xr-btn" on:click={() => setClozeActive(false)}>退出</button>
         </div>
       {/if}
-      {#if $ttsState.playing || $ttsState.paused}
-        <div class="scb-group">
-          <span class="scb-label">🔊 听书 ({$ttsState.currentSegment + 1}/{$ttsState.totalSegments})</span>
-          <button type="button" class="xr-btn" on:click={() => stepTts(-1)} title="上一段">⏮</button>
-          <button type="button" class="xr-btn" on:click={pauseOrResumeTts}>{$ttsState.paused ? "▶" : "⏸"}</button>
-          <button type="button" class="xr-btn" on:click={() => stepTts(1)} title="下一段">⏭</button>
-          <select
-            class="scb-rate"
-            value={$ttsState.rate}
-            on:change={(e) => setTtsRate(Number(e.currentTarget.value))}
-            title="语速"
-          >
-            <option value={0.8}>0.8x</option>
-            <option value={1.0}>1.0x</option>
-            <option value={1.25}>1.25x</option>
-            <option value={1.5}>1.5x</option>
-          </select>
-          <button type="button" class="xr-btn" on:click={stopTts} title="停止朗读">⏹</button>
-        </div>
-      {/if}
     </div>
   {/if}
   {#if $aiConfig.enabled && $activeXRay.length > 0}
@@ -1044,6 +1095,45 @@
     </div>
   {/if}
   <div class="prose reading-col" bind:this={container}></div>
+  {#if hoveredSpeakBlock}
+    <button
+      type="button"
+      class="tts-para-hover-btn"
+      style="top: {ttsHoverTop}px; left: {ttsHoverLeft}px;"
+      on:click|stopPropagation={() => startFromBlock(hoveredSpeakBlock)}
+      title="从此处开始朗读"
+      aria-label="从此处开始朗读"
+    >🔊</button>
+  {/if}
+  {#if ttsCtxMenu}
+    <div
+      class="tts-ctx-menu"
+      role="menu"
+      tabindex="-1"
+      style="left: {ttsCtxMenu.x}px; top: {ttsCtxMenu.y}px;"
+      on:click|stopPropagation
+      on:keydown={(e) => { if (e.key === "Escape") ttsCtxMenu = null; }}
+    >
+      <button
+        type="button"
+        class="tts-ctx-item"
+        role="menuitem"
+        on:click={() => startFromBlock(ttsCtxMenu!.blockEl)}
+      >🔊 从此处朗读</button>
+      {#if ttsCtxMenu.selText}
+        <button
+          type="button"
+          class="tts-ctx-item"
+          role="menuitem"
+          on:click={() => {
+            const txt = ttsCtxMenu!.selText;
+            ttsCtxMenu = null;
+            void copyText(txt);
+          }}
+        >📋 复制选中文本</button>
+      {/if}
+    </div>
+  {/if}
   {#if activeBook && activeBook.book.chapters.length > 1}
     <div class="ebook-chapter-nav" on:click|stopPropagation>
       <button
@@ -1081,9 +1171,62 @@
 
 <style>
   .preview-scroll {
+    position: relative;
     height: 100%;
     overflow-y: auto;
     background: var(--reading-bg);
+  }
+  .tts-para-hover-btn {
+    position: absolute;
+    z-index: 25;
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background: transparent;
+    font-size: 12px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0.36;
+    cursor: pointer;
+    transition: opacity 0.14s, background 0.14s, border-color 0.14s;
+  }
+  .tts-para-hover-btn:hover {
+    opacity: 1;
+    background: var(--bg-elevated);
+    border-color: var(--border);
+  }
+  .tts-ctx-menu {
+    position: fixed;
+    z-index: 290;
+    min-width: 146px;
+    padding: 4px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .tts-ctx-item {
+    text-align: left;
+    padding: 5px 9px;
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--fg);
+    cursor: pointer;
+  }
+  .tts-ctx-item:hover {
+    background: var(--bg-soft);
+  }
+  @media print {
+    .tts-para-hover-btn,
+    .tts-ctx-menu {
+      display: none !important;
+    }
   }
   .xray-bar {
     position: sticky;
@@ -1149,15 +1292,6 @@
     font-weight: 600;
     color: var(--accent);
     margin-right: 2px;
-  }
-  .scb-rate {
-    height: 22px;
-    padding: 0 4px;
-    border-radius: 4px;
-    border: 1px solid var(--border-soft);
-    background: var(--bg-soft);
-    color: var(--fg);
-    font-size: 11px;
   }
   /* 阅读模式：内容铺满，不再强制窄列居中 */
   .preview-scroll.full .reading-col {

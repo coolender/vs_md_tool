@@ -377,6 +377,13 @@ async function renderNodeInline(
     return "";
   }
   if (tag === "math") {
+    const dataTex =
+      getAttr(node, "data-latex") ?? getAttr(node, "data-tex") ?? getAttr(node, "data-formula");
+    if (dataTex?.trim()) {
+      const tex = dataTex.trim();
+      const isDisplay = (getAttr(node, "display") ?? "").toLowerCase() === "block";
+      return isDisplay ? `\n\n$$\n${tex}\n$$\n\n` : `$${tex}$`;
+    }
     const ann = findAll(node, "annotation").find((a) =>
       (getAttr(a, "encoding") ?? "").toLowerCase().includes("tex"),
     );
@@ -386,6 +393,50 @@ async function renderNodeInline(
       return tex ? (isDisplay ? `\n\n$$\n${tex}\n$$\n\n` : `$${tex}$`) : "";
     }
     return collapseInlineSpaces(getText(node));
+  }
+  // KaTeX / MathJax / 飞书 / 语雀 公式容器防重影还原
+  {
+    const cls = (getAttr(node, "class") ?? "").toLowerCase();
+    const isAriaHidden = (getAttr(node, "aria-hidden") ?? "").toLowerCase() === "true";
+    if (
+      isAriaHidden &&
+      (/\bkatex-html\b/.test(cls) || /\bmjx-chtml\b/.test(cls) || /\bmathjax\b/.test(cls))
+    ) {
+      return "";
+    }
+    if (/\bkatex-html\b/.test(cls) || /\bmjx-assistive-mml\b/.test(cls)) {
+      return "";
+    }
+    const dataTex =
+      getAttr(node, "data-latex") ?? getAttr(node, "data-tex") ?? getAttr(node, "data-formula");
+    const isFormulaContainer =
+      tag === "mjx-container" ||
+      /\bkatex-display\b/.test(cls) ||
+      /\bkatex\b/.test(cls) ||
+      /\bformula\b/.test(cls) ||
+      /\blatex\b/.test(cls);
+    if (dataTex?.trim()) {
+      const tex = dataTex.trim();
+      const isDisplay =
+        /\bkatex-display\b/.test(cls) ||
+        (getAttr(node, "display") ?? "").toLowerCase() === "true" ||
+        (getAttr(node, "display") ?? "").toLowerCase() === "block" ||
+        (getAttr(node, "data-display") ?? "").toLowerCase() === "block";
+      return isDisplay ? `\n\n$$\n${tex}\n$$\n\n` : `$${tex}$`;
+    }
+    if (isFormulaContainer) {
+      const ann = findAll(node, "annotation").find((a) =>
+        (getAttr(a, "encoding") ?? "").toLowerCase().includes("tex"),
+      );
+      if (ann) {
+        const tex = getText(ann).trim();
+        const isDisplay =
+          /\bkatex-display\b/.test(cls) ||
+          (getAttr(node, "display") ?? "").toLowerCase() === "true" ||
+          (getAttr(node, "display") ?? "").toLowerCase() === "block";
+        return tex ? (isDisplay ? `\n\n$$\n${tex}\n$$\n\n` : `$${tex}$`) : "";
+      }
+    }
   }
   if (tag === "img" || tag === "image") {
     const rawSrc =
@@ -507,7 +558,10 @@ async function renderBlock(
   }
   if (tag === "hr" || tag === "pagebreak") return "---";
   if (tag === "pre") {
-    const code = getText(node).replace(/\r\n/g, "\n").replace(/\n$/, "");
+    // 优先提取内部 <code> 节点文本，自动剥离 ChatGPT/网页代码块顶栏语言标签与 Copy code 按钮噪点
+    const codeNode = findFirst(node, "code");
+    const rawCode = codeNode ? getText(codeNode) : getText(node);
+    const code = rawCode.replace(/\r\n/g, "\n").replace(/\n$/, "");
     const lang = detectCodeLang(node);
     const fence = code.includes("```") ? "````" : "```";
     return `${fence}${lang}\n${code}\n${fence}`;
@@ -529,7 +583,18 @@ async function renderBlock(
     let idx = Number(getAttr(node, "start") ?? 1) || 1;
     for (const ch of node.children) {
       if (!isXmlNode(ch) || ch.localName !== "li") continue;
-      const prefix = `${"  ".repeat(listDepth)}${ordered ? `${idx++}.` : "-"} `;
+      const checkbox = findFirst(ch, "input");
+      const isTaskCheckbox =
+        checkbox && (getAttr(checkbox, "type") ?? "").toLowerCase() === "checkbox";
+      const dataTask = getAttr(ch, "data-task-checked");
+      let taskPrefix = "";
+      if (isTaskCheckbox) {
+        const checked = "checked" in checkbox.attrs && checkbox.attrs.checked !== "false";
+        taskPrefix = checked ? "[x] " : "[ ] ";
+      } else if (dataTask === "true" || dataTask === "false") {
+        taskPrefix = dataTask === "true" ? "[x] " : "[ ] ";
+      }
+      const prefix = `${"  ".repeat(listDepth)}${ordered ? `${idx++}.` : "-"} ${taskPrefix}`;
       const textParts: string[] = [];
       const subBlocks: string[] = [];
       for (const lc of ch.children) {
@@ -555,6 +620,15 @@ async function renderBlock(
   }
   if (tag === "math") {
     return (await renderNodeInline(node, opts)).trim();
+  }
+  {
+    const cls = (getAttr(node, "class") ?? "").toLowerCase();
+    const isBlockFormula =
+      /\bkatex-display\b/.test(cls) ||
+      (tag === "mjx-container" && (getAttr(node, "display") ?? "").toLowerCase() === "true");
+    if (isBlockFormula) {
+      return (await renderNodeInline(node, opts)).trim();
+    }
   }
   if (tag === "p") {
     const inner = (await renderChildrenInline(node, opts)).trim();
@@ -607,7 +681,7 @@ async function renderBlocksOfChildren(
     }
     if (SKIP_HTML_TAGS.has(ch.localName)) continue;
     const isBlock =
-      /^(h[1-6]|p|div|section|article|main|header|footer|aside|nav|blockquote|pre|ul|ol|table|hr|figure|dl|details|pagebreak|math)$/.test(
+      /^(h[1-6]|p|div|section|article|main|header|footer|aside|nav|blockquote|pre|ul|ol|table|hr|figure|dl|details|pagebreak|math|mjx-container)$/.test(
         ch.localName,
       );
     if (isBlock) {
